@@ -1,0 +1,245 @@
+{
+  "entities": {
+    "MemberRights": {
+      "title": "MemberRights",
+      "description": "Granular household access control permissions assigned to a family member.",
+      "type": "object",
+      "properties": {
+        "canManageBills": {
+          "type": "boolean",
+          "description": "Allow managing household bills and utility payment records."
+        },
+        "canValidateRequests": {
+          "type": "boolean",
+          "description": "Allow validating household requests before final approval."
+        },
+        "canApproveRequests": {
+          "type": "boolean",
+          "description": "Allow approving validated household requests."
+        },
+        "canValidateMeals": {
+          "type": "boolean",
+          "description": "Allow validating planned household meals."
+        },
+        "canAssignTasks": {
+          "type": "boolean",
+          "description": "Allow creating and assigning household chores."
+        },
+        "canEditCalendar": {
+          "type": "boolean",
+          "description": "Allow creating and editing family calendar events."
+        },
+        "canManageLedger": {
+          "type": "boolean",
+          "description": "Allow editing ledger accounts and transactions."
+        },
+        "canEditInventory": {
+          "type": "boolean",
+          "description": "Allow editing household inventory and shopping items."
+        }
+      },
+      "required": [
+        "canManageBills",
+        "canValidateRequests",
+        "canApproveRequests",
+        "canValidateMeals",
+        "canAssignTasks",
+        "canEditCalendar",
+        "canManageLedger",
+        "canEditInventory"
+      ]
+    },
+    "Household": {
+      "title": "Household",
+      "description": "An isolated household workspace owned and administered by its household administrator.",
+      "type": "object",
+      "properties": {
+        "householdId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "householdName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["UGX", "USD"]
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminUids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "householdId",
+        "householdName",
+        "currency",
+        "ownerUid",
+        "adminUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FamilyMember": {
+      "title": "FamilyMember",
+      "description": "A registered household member or system administrator profile scoped to a specific household workspace.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "householdId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "householdOwnerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "firstName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "middleName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "surname": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["System Administrator", "Head of Household", "Parent", "Child", "Relative", "Household Staff"]
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "birthday": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "dietaryNotes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "accountLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "isAdmin": {
+          "type": "boolean"
+        },
+        "invitationStatus": {
+          "type": "string",
+          "enum": ["Pending", "Accepted"]
+        },
+        "rights": {
+          "type": "object",
+          "$ref": "#/entities/MemberRights"
+        },
+        "isOnline": {
+          "type": "boolean",
+          "description": "Whether the member is currently signed in and active."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO-8601 timestamp when the member was last seen online."
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "id",
+        "householdId",
+        "householdOwnerUid",
+        "name",
+        "role",
+        "email",
+        "isAdmin",
+        "rights",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Global administrator authorization record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/households/{householdId}": {
+      "schema": { "$ref": "#/entities/Household" },
+      "description": "Isolated household workspace metadata and administrator ownership."
+    },
+    "/households/{householdId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/FamilyMember" },
+      "description": "Household-scoped family member profiles and Member Rights / Access Control permissions."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Global platform administrator allowlist keyed by Firebase UID."
+    }
+  }
+}

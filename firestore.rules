@@ -1,0 +1,286 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdminEmail() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && (
+          request.auth.token.email.lower() == 'admin@homemanagementhub.com'
+          || request.auth.token.email.lower() == 'admin@homemanagementhub.local'
+          || request.auth.token.email.lower() == 'homemanagement-hub.com'
+          || request.auth.token.email.lower() == 'basaliza12@gmail.com'
+        );
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrappedAdminEmail()
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isHouseholdAdmin(householdId) {
+      return isSignedIn() && (
+        isAdmin()
+        || (
+          exists(/databases/$(database)/documents/households/$(householdId))
+          && (
+            get(/databases/$(database)/documents/households/$(householdId)).data.ownerUid == request.auth.uid
+            || (
+              get(/databases/$(database)/documents/households/$(householdId)).data.adminUids is list
+              && request.auth.uid in get(/databases/$(database)/documents/households/$(householdId)).data.adminUids
+            )
+          )
+        )
+      );
+    }
+
+    function isValidHousehold(data) {
+      return data.keys().hasAll([
+          'householdId',
+          'householdName',
+          'currency',
+          'ownerUid',
+          'adminUids',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'householdId',
+          'householdName',
+          'currency',
+          'ownerUid',
+          'adminUids',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.householdId)
+        && data.householdName is string && data.householdName.size() >= 1 && data.householdName.size() <= 120
+        && data.currency is string && data.currency in ['UGX', 'USD']
+        && isValidId(data.ownerUid)
+        && data.adminUids is list && data.adminUids.size() >= 1 && data.adminUids.size() <= 10
+        && data.adminUids[0] is string && data.adminUids[0].size() >= 1 && data.adminUids[0].size() <= 128
+        && data.ownerUid in data.adminUids
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64;
+    }
+
+    function isValidMemberRights(rights) {
+      return rights is map
+        && rights.keys().hasAll([
+          'canManageBills',
+          'canValidateRequests',
+          'canApproveRequests',
+          'canValidateMeals',
+          'canAssignTasks',
+          'canEditCalendar',
+          'canManageLedger',
+          'canEditInventory'
+        ])
+        && rights.keys().hasOnly([
+          'canManageBills',
+          'canValidateRequests',
+          'canApproveRequests',
+          'canValidateMeals',
+          'canAssignTasks',
+          'canEditCalendar',
+          'canManageLedger',
+          'canEditInventory'
+        ])
+        && rights.canManageBills is bool
+        && rights.canValidateRequests is bool
+        && rights.canApproveRequests is bool
+        && rights.canValidateMeals is bool
+        && rights.canAssignTasks is bool
+        && rights.canEditCalendar is bool
+        && rights.canManageLedger is bool
+        && rights.canEditInventory is bool;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll([
+          'id',
+          'householdId',
+          'householdOwnerUid',
+          'name',
+          'role',
+          'email',
+          'isAdmin',
+          'rights',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'householdId',
+          'householdOwnerUid',
+          'name',
+          'firstName',
+          'middleName',
+          'surname',
+          'role',
+          'email',
+          'phone',
+          'birthday',
+          'dietaryNotes',
+          'accountLabel',
+          'isAdmin',
+          'invitationStatus',
+          'rights',
+          'isOnline',
+          'lastSeenAt',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.householdId)
+        && isValidId(data.householdOwnerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.role is string && data.role in ['System Administrator', 'Head of Household', 'Parent', 'Child', 'Relative', 'Household Staff']
+        && data.email is string && data.email.size() >= 1 && data.email.size() <= 160
+        && data.isAdmin is bool
+        && isValidMemberRights(data.rights)
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64
+        && (!data.keys().hasAny(['phone']) || (data.phone is string && data.phone.size() <= 40))
+        && (!data.keys().hasAny(['firstName']) || (data.firstName is string && data.firstName.size() <= 60))
+        && (!data.keys().hasAny(['middleName']) || (data.middleName is string && data.middleName.size() <= 60))
+        && (!data.keys().hasAny(['surname']) || (data.surname is string && data.surname.size() <= 60))
+        && (!data.keys().hasAny(['birthday']) || (data.birthday is string && data.birthday.size() <= 20))
+        && (!data.keys().hasAny(['dietaryNotes']) || (data.dietaryNotes is string && data.dietaryNotes.size() <= 300))
+        && (!data.keys().hasAny(['accountLabel']) || (data.accountLabel is string && data.accountLabel.size() <= 60))
+        && (!data.keys().hasAny(['invitationStatus']) || (data.invitationStatus is string && data.invitationStatus in ['Pending', 'Accepted']))
+        && (!data.keys().hasAny(['isOnline']) || data.isOnline is bool)
+        && (!data.keys().hasAny(['lastSeenAt']) || (data.lastSeenAt is string && data.lastSeenAt.size() <= 64))
+        && (!data.keys().hasAny(['updatedByUid']) || (data.updatedByUid is string && data.updatedByUid.size() <= 128 && data.updatedByUid == request.auth.uid));
+    }
+
+    // Admin roster (read-only by self or existing admins)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isAdmin() || (isSignedIn() && request.auth.uid == uid));
+      allow list: if false;
+      allow create, update, delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Household workspaces (strictly isolated per household owner/admin)
+    match /households/{householdId} {
+      allow get: if isValidId(householdId) && isSignedIn() && (
+        isAdmin()
+        || existing().ownerUid == request.auth.uid
+        || (existing().adminUids is list && request.auth.uid in existing().adminUids)
+      );
+      allow list: if isSignedIn() && (
+        existing().ownerUid == request.auth.uid
+        || (existing().adminUids is list && request.auth.uid in existing().adminUids)
+        || isBootstrappedAdminEmail()
+      );
+      allow create: if isValidId(householdId)
+        && isVerifiedUser()
+        && isValidHousehold(incoming())
+        && incoming().householdId == householdId
+        && incoming().ownerUid == request.auth.uid;
+      allow update: if isValidId(householdId)
+        && isVerifiedUser()
+        && isValidHousehold(incoming())
+        && incoming().householdId == householdId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          || existing().ownerUid == request.auth.uid
+          || (existing().adminUids is list && request.auth.uid in existing().adminUids)
+        );
+      allow delete: if isValidId(householdId)
+        && isVerifiedUser()
+        && householdId != 'hh-primary'
+        && (isAdmin() || existing().ownerUid == request.auth.uid);
+
+      // Family Members & Member Rights subcollection isolated per household
+      match /members/{memberId} {
+        allow get: if isValidId(householdId) && isValidId(memberId) && (
+          isHouseholdAdmin(householdId)
+          || (
+            isVerifiedUser()
+            && request.auth.token.email is string
+            && existing().email is string
+            && existing().email.lower() == request.auth.token.email.lower()
+          )
+        );
+        allow list: if isSignedIn() && (
+          existing().householdOwnerUid == request.auth.uid
+          || isBootstrappedAdminEmail()
+          || (
+            isVerifiedUser()
+            && request.auth.token.email is string
+            && existing().email is string
+            && existing().email.lower() == request.auth.token.email.lower()
+          )
+        );
+        allow create: if isValidId(householdId)
+          && isValidId(memberId)
+          && isVerifiedUser()
+          && isValidMember(incoming())
+          && incoming().id == memberId
+          && incoming().householdId == householdId
+          && isHouseholdAdmin(householdId);
+        allow update: if isValidId(householdId)
+          && isValidId(memberId)
+          && isVerifiedUser()
+          && isValidMember(incoming())
+          && incoming().id == memberId
+          && incoming().householdId == existing().householdId
+          && incoming().createdAt == existing().createdAt
+          && incoming().householdOwnerUid == existing().householdOwnerUid
+          && (
+            isHouseholdAdmin(householdId)
+            || (
+              request.auth.token.email is string
+              && existing().email is string
+              && existing().email.lower() == request.auth.token.email.lower()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['isOnline', 'lastSeenAt', 'updatedAt', 'updatedByUid'])
+              && incoming().isAdmin == existing().isAdmin
+              && incoming().role == existing().role
+              && incoming().rights == existing().rights
+              && incoming().email == existing().email
+            )
+          );
+        allow delete: if isValidId(householdId)
+          && isValidId(memberId)
+          && isVerifiedUser()
+          && memberId != 'mem-admin'
+          && isHouseholdAdmin(householdId);
+      }
+    }
+
+    // Connection test probe path
+    match /test/{docId} {
+      allow get: if false;
+    }
+  }
+}

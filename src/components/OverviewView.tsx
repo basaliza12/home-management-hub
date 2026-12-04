@@ -1,0 +1,1169 @@
+import {
+  AlertTriangle,
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Heart,
+  HeartHandshake,
+  MapPin,
+  Plus,
+  Quote,
+  Shuffle,
+  Trash2,
+  Wallet,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  CATHOLIC_SAINTS_BY_MONTH_DAY,
+  DAILY_AFFIRMATIONS,
+  DAILY_CATHOLIC_READINGS,
+  DAILY_MOTIVATIONAL_QUOTES,
+  getSpiritualPrayersForDate,
+} from '../data/householdCatalog';
+import {
+  ActiveTab,
+  BillEntry,
+  CurrencyCode,
+  ExpenseEntry,
+  FamilyMember,
+  HouseholdTask,
+  HubPreferences,
+  PrayerRequest,
+} from '../types/hub';
+import { isSystemAdminMember } from '../utils/auth';
+import { formatMoney, toMonthKey } from '../utils/storage';
+
+interface OverviewViewProps {
+  householdName: string;
+  familyMembers: FamilyMember[];
+  activeMemberId?: string;
+  preferences?: HubPreferences;
+  bills?: BillEntry[];
+  expenses?: ExpenseEntry[];
+  tasks?: HouseholdTask[];
+  currency?: CurrencyCode;
+  monthlySpendingCap?: number;
+  prayerRequests?: PrayerRequest[];
+  onAddPrayerRequest?: (input: {
+    intention: string;
+    category?: PrayerRequest['category'];
+  }) => void;
+  onTogglePrayedRequest?: (id: string) => void;
+  onDeletePrayerRequest?: (id: string) => void;
+  onOpenDailyReadings?: () => void;
+  onOpenTab?: (tab: ActiveTab) => void;
+}
+
+const HERO_HOME_IMAGE = '/src/assets/images/overview_family_home_1795763977266.jpg';
+const SCRIPTURE_IMAGE = '/src/assets/images/scripture_open_bible_1795763978027.jpg';
+
+function getDayOfYear(date: Date): number {
+  const start = new Date(date.getFullYear(), 0, 0);
+  const diff = date.getTime() - start.getTime();
+  return Math.floor(diff / 86_400_000);
+}
+
+function toLocalDateStr(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function OverviewView({
+  householdName,
+  familyMembers,
+  activeMemberId,
+  preferences,
+  bills = [],
+  expenses = [],
+  tasks = [],
+  currency: propCurrency,
+  monthlySpendingCap: propMonthlySpendingCap,
+  prayerRequests = [],
+  onAddPrayerRequest,
+  onTogglePrayedRequest,
+  onDeletePrayerRequest,
+  onOpenDailyReadings,
+  onOpenTab,
+}: OverviewViewProps) {
+  const activeMember = useMemo(
+    () =>
+      familyMembers.find((m) => m.id === activeMemberId) ??
+      familyMembers.find((m) => m.isAdmin) ??
+      familyMembers[0],
+    [familyMembers, activeMemberId]
+  );
+
+  const now = new Date();
+  const dayOfYear = getDayOfYear(now);
+  const formattedToday = now.toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const currentHour = now.getHours();
+  const isMorning = currentHour < 12;
+
+  const spiritualPrayers = useMemo(() => getSpiritualPrayersForDate(now), [dayOfYear]);
+
+  // Daily rotation offsets (default 0 = today's entry)
+  const [readingOffset, setReadingOffset] = useState(0);
+  const [affirmationOffset, setAffirmationOffset] = useState(0);
+  const [quoteOffset, setQuoteOffset] = useState(0);
+
+  // Unified Daily Spiritual prayer rotation (defaults to today's assigned weekday Saint's Prayer)
+  const defaultPrayerIdx = now.getDay() % spiritualPrayers.length;
+  const [prayerIndex, setPrayerIndex] = useState<number>(defaultPrayerIdx);
+  const [prayerSelectionMode, setPrayerSelectionMode] = useState<'rotation' | 'random'>('rotation');
+  const [isPrayerExpanded, setIsPrayerExpanded] = useState(false);
+  const currentSpiritualPrayer = spiritualPrayers[prayerIndex] ?? spiritualPrayers[0];
+
+  // Prayer Request add-on state
+  const [prayerIntentionInput, setPrayerIntentionInput] = useState('');
+  const [prayerCategoryInput, setPrayerCategoryInput] =
+    useState<NonNullable<PrayerRequest['category']>>('Family Peace');
+
+  const handleSubmitPrayerRequest = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = prayerIntentionInput.trim();
+    if (!cleaned || !onAddPrayerRequest) return;
+    onAddPrayerRequest({
+      intention: cleaned,
+      category: prayerCategoryInput,
+    });
+    setPrayerIntentionInput('');
+  };
+
+  const handleStepSpiritualPrayer = (delta: number) => {
+    const len = spiritualPrayers.length;
+    setPrayerIndex((prev) => (((prev + delta) % len) + len) % len);
+    setPrayerSelectionMode('rotation');
+  };
+
+  const handleRandomSpiritualPrayer = () => {
+    const len = spiritualPrayers.length;
+    if (len <= 1) return;
+    let nextIdx = Math.floor(Math.random() * len);
+    if (nextIdx === prayerIndex) {
+      nextIdx = (prayerIndex + 1 + Math.floor(Math.random() * (len - 1))) % len;
+    }
+    setPrayerIndex(nextIdx);
+    setPrayerSelectionMode('random');
+  };
+
+  // Image fallback guards
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [scriptureImgFailed, setScriptureImgFailed] = useState(false);
+
+  const readingIdx =
+    (((dayOfYear + readingOffset) % DAILY_CATHOLIC_READINGS.length) +
+      DAILY_CATHOLIC_READINGS.length) %
+    DAILY_CATHOLIC_READINGS.length;
+  const currentReading = DAILY_CATHOLIC_READINGS[readingIdx];
+  const selectedReadingDate = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + readingOffset
+  );
+  const selectedMonthDayKey = `${String(selectedReadingDate.getMonth() + 1).padStart(2, '0')}-${String(
+    selectedReadingDate.getDate()
+  ).padStart(2, '0')}`;
+  const calendarSaint = CATHOLIC_SAINTS_BY_MONTH_DAY[selectedMonthDayKey];
+  const saintDetails = calendarSaint ?? currentReading.saint;
+  const activeSaintName = saintDetails.name;
+  const activeSaintMeta = `${saintDetails.feastTitle} · Patronage: ${saintDetails.patronage}`;
+  const activeSaintBio = saintDetails.biography;
+
+  const affirmationIdx =
+    (((dayOfYear + affirmationOffset) % DAILY_AFFIRMATIONS.length) + DAILY_AFFIRMATIONS.length) %
+    DAILY_AFFIRMATIONS.length;
+  const currentAffirmation = DAILY_AFFIRMATIONS[affirmationIdx];
+
+  const quoteIdx =
+    (((dayOfYear + quoteOffset) % DAILY_MOTIVATIONAL_QUOTES.length) +
+      DAILY_MOTIVATIONAL_QUOTES.length) %
+    DAILY_MOTIVATIONAL_QUOTES.length;
+  const currentQuote = DAILY_MOTIVATIONAL_QUOTES[quoteIdx];
+
+  // Household-scoped Monthly Financial Summary (Current Month Spending vs Monthly Budget)
+  const resolvedCurrency: CurrencyCode = propCurrency ?? preferences?.currency ?? 'UGX';
+  const monthlyBudget = Math.max(
+    0,
+    propMonthlySpendingCap ?? preferences?.monthlySpendingCap ?? 0
+  );
+  const currentMonthKey = toMonthKey(now);
+  const currentMonthLabel = now.toLocaleDateString('en-US', {
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const financialSummary = useMemo(() => {
+    const monthBills = bills.filter((b) => b.dueDate.startsWith(currentMonthKey));
+    const monthExpenses = expenses.filter((e) => e.date.startsWith(currentMonthKey));
+
+    const billsPaidTotal = monthBills.reduce((sum, b) => sum + b.amountPaid, 0);
+    const pendingBillsTotal = monthBills.reduce(
+      (sum, b) => sum + Math.max(0, b.amountDue - b.amountPaid),
+      0
+    );
+    const expensesTotal = monthExpenses.reduce((sum, e) => sum + e.amount, 0);
+    const totalSpent = billsPaidTotal + expensesTotal;
+
+    const rawPct = monthlyBudget > 0 ? Math.round((totalSpent / monthlyBudget) * 100) : 0;
+    const barPct = monthlyBudget > 0 ? Math.min(100, (totalSpent / monthlyBudget) * 100) : 0;
+    const remainingBudget = monthlyBudget - totalSpent;
+    const isOverBudget = monthlyBudget > 0 && totalSpent > monthlyBudget;
+    const isWarning = monthlyBudget > 0 && !isOverBudget && rawPct >= 80;
+
+    return {
+      billsPaidTotal,
+      pendingBillsTotal,
+      expensesTotal,
+      totalSpent,
+      rawPct,
+      barPct,
+      remainingBudget,
+      isOverBudget,
+      isWarning,
+      transactionCount: monthBills.length + monthExpenses.length,
+    };
+  }, [bills, expenses, currentMonthKey, monthlyBudget]);
+
+  // Household Tasks & Urgent Tasks (Due Date <= Today and Not Done)
+  const todayStr = toLocalDateStr(now);
+  const taskSummary = useMemo(() => {
+    const activeTasks = tasks.filter((t) => t.status !== 'Done');
+    const completedCount = tasks.length - activeTasks.length;
+    const urgentTasks = activeTasks.filter(
+      (t) => Boolean(t.dueDate) && t.dueDate <= todayStr
+    );
+    const sortedActiveTasks = [...activeTasks].sort((a, b) => {
+      const aUrgent = Boolean(a.dueDate) && a.dueDate <= todayStr ? 0 : 1;
+      const bUrgent = Boolean(b.dueDate) && b.dueDate <= todayStr ? 0 : 1;
+      if (aUrgent !== bUrgent) return aUrgent - bUrgent;
+      return (a.dueDate || '9999-99-99').localeCompare(b.dueDate || '9999-99-99');
+    });
+    return {
+      totalCount: tasks.length,
+      activeTasks: sortedActiveTasks,
+      completedCount,
+      urgentTasks,
+    };
+  }, [tasks, todayStr]);
+
+  return (
+    <div className="space-y-6">
+      {/* Header Banner with Warm Family Home Photograph */}
+      <div className="overflow-hidden rounded-xl border border-teal-200/80 dark:border-teal-800/70 bg-gradient-to-r from-teal-900 via-teal-800 to-indigo-900 text-white shadow-xs">
+        <div className="grid grid-cols-1 items-stretch lg:grid-cols-12">
+          <div className="flex flex-col justify-between gap-4 px-6 py-5 lg:col-span-7">
+            <div>
+              <p className="text-xs font-medium text-teal-100">
+                🏡 {householdName} · {formattedToday}
+              </p>
+              <h1 className="font-display mt-1.5 text-2xl font-bold tracking-tight text-white sm:text-3xl">
+                Main Dashboard
+              </h1>
+              <p className="mt-1.5 text-xs leading-relaxed text-teal-100/90 max-w-xl">
+                Daily Catholic Readings &amp; Saint of the Day, daily varying morning and evening
+                prayers, family prayer requests, and encouragement for {householdName}.
+              </p>
+            </div>
+          </div>
+
+          <div className="relative min-h-[160px] lg:col-span-5 lg:min-h-full bg-teal-950/40">
+            {!heroImgFailed ? (
+              <img
+                src={HERO_HOME_IMAGE}
+                alt={`Warm sunlit family living and dining room at ${householdName}`}
+                referrerPolicy="no-referrer"
+                onError={() => setHeroImgFailed(true)}
+                className="h-full w-full object-cover max-h-52 lg:max-h-none"
+              />
+            ) : (
+              <div className="flex h-full min-h-[160px] flex-col items-center justify-center bg-gradient-to-br from-teal-800 to-indigo-900 p-6 text-center">
+                <span className="text-3xl" aria-hidden="true">
+                  🏡
+                </span>
+                <p className="mt-2 font-display text-xs font-semibold text-teal-100">
+                  {householdName}
+                </p>
+              </div>
+            )}
+            <div
+              className="pointer-events-none absolute inset-0 bg-gradient-to-r from-teal-900/60 via-transparent to-transparent hidden lg:block"
+              aria-hidden="true"
+            />
+          </div>
+        </div>
+      </div>
+
+
+
+      {/* Read-only Residence Location Summary (managed solely by System Administrator) */}
+      {preferences?.residenceSetupCompleted && preferences.residenceAddress && (
+        <div className="flex items-center gap-2 rounded-xl border border-teal-100 bg-teal-50/50 px-4 py-2.5 text-xs text-teal-950 dark:border-teal-900/50 dark:bg-teal-950/20 dark:text-teal-200">
+          <MapPin className="h-4 w-4 text-teal-700 dark:text-teal-400 shrink-0" aria-hidden="true" />
+          <span>
+            <strong>{householdName}</strong> · Location: {preferences.residenceAddress}
+          </span>
+        </div>
+      )}
+
+      {/* Daily Reading Banner */}
+      <div className="rounded-xl border border-teal-200 dark:border-teal-900 bg-gradient-to-r from-teal-900 via-teal-900 to-indigo-950 p-5 text-white shadow-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-start gap-3.5">
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 text-white shrink-0 border border-white/20 text-xl">
+            {isMorning ? '🌅' : '🌙'}
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center rounded-md bg-teal-800/80 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-teal-200 border border-teal-600/50">
+                {isMorning ? '🌅 Morning Prayer Time' : '🌙 Evening Prayer Time'}
+              </span>
+              <span className="text-xs text-teal-200">
+                {formattedToday}
+              </span>
+            </div>
+            <h3 className="font-display mt-1 text-sm font-bold text-white">
+              Today&apos;s Reading: {currentReading.liturgicalContext} ({currentReading.gospelCitation})
+            </h3>
+            <p className="mt-1 text-xs text-teal-100 line-clamp-1 italic">
+              &ldquo;{currentReading.gospelText}&rdquo;
+            </p>
+          </div>
+        </div>
+        {onOpenDailyReadings && (
+          <button
+            type="button"
+            onClick={onOpenDailyReadings}
+            className="shrink-0 inline-flex items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-teal-950 hover:bg-teal-50 shadow-sm transition-colors whitespace-nowrap"
+          >
+            <span>Open Prayers &amp; Readings →</span>
+          </button>
+        )}
+      </div>
+
+      {/* Household Operational Snapshot: Monthly Financial Summary + Household Tasks (Urgent Indicator) */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* Monthly Financial Summary Widget */}
+        <section
+          aria-label="Monthly Financial Summary"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 px-5 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-800 text-white shrink-0">
+                  <Wallet className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                    {currentMonthLabel} · {householdName}
+                  </p>
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                    Monthly Financial Summary
+                  </h2>
+                </div>
+              </div>
+              {onOpenTab && Boolean(activeMember?.isAdmin) && !isSystemAdminMember(activeMember) && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTab('analytics')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span>View Finances</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-5">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Total Spending
+                  </p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatMoney(financialSummary.totalSpent, resolvedCurrency)}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Monthly Budget
+                  </p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-700 dark:text-slate-300">
+                    {monthlyBudget > 0 ? formatMoney(monthlyBudget, resolvedCurrency) : 'Not Set'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div
+                  className="h-3 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"
+                  role="progressbar"
+                  aria-valuenow={Math.min(100, financialSummary.rawPct)}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label="Monthly spending versus budget"
+                >
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      financialSummary.isOverBudget
+                        ? 'bg-red-600'
+                        : financialSummary.isWarning
+                        ? 'bg-amber-500'
+                        : 'bg-teal-700 dark:bg-teal-500'
+                    }`}
+                    style={{ width: `${financialSummary.barPct}%` }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  {monthlyBudget > 0 ? (
+                    financialSummary.isOverBudget ? (
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-red-700 dark:text-red-400">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Over budget by{' '}
+                          <span className="font-mono tabular-nums">
+                            {formatMoney(Math.abs(financialSummary.remainingBudget), resolvedCurrency)}
+                          </span>{' '}
+                          ({financialSummary.rawPct}% used)
+                        </span>
+                      </span>
+                    ) : (
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-semibold ${
+                          financialSummary.isWarning
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          <span className="font-mono tabular-nums">
+                            {formatMoney(financialSummary.remainingBudget, resolvedCurrency)}
+                          </span>{' '}
+                          remaining ({financialSummary.rawPct}% used)
+                        </span>
+                      </span>
+                    )
+                  ) : (
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {Boolean(activeMember?.isAdmin) && !isSystemAdminMember(activeMember)
+                        ? 'Configure a monthly budget cap in Spending Analytics or Settings'
+                        : 'Monthly budget cap is managed by the Household Admin'}
+                    </span>
+                  )}
+
+                  <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    {financialSummary.rawPct}%
+                  </span>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-100 dark:border-slate-800 pt-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
+                <span>
+                  Paid Bills:{' '}
+                  <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-200">
+                    {formatMoney(financialSummary.billsPaidTotal, resolvedCurrency)}
+                  </strong>
+                </span>
+                <span>
+                  Expenses:{' '}
+                  <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-200">
+                    {formatMoney(financialSummary.expensesTotal, resolvedCurrency)}
+                  </strong>
+                </span>
+                <span>
+                  Pending Bills:{' '}
+                  <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-200">
+                    {formatMoney(financialSummary.pendingBillsTotal, resolvedCurrency)}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Household Tasks Widget with Urgent Tasks Red Badge */}
+        <section
+          aria-label="Household Tasks"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 px-5 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 dark:bg-slate-700 text-white shrink-0">
+                  <CheckSquare className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                    <span className="font-mono tabular-nums">{taskSummary.activeTasks.length}</span>{' '}
+                    active ·{' '}
+                    <span className="font-mono tabular-nums">{taskSummary.completedCount}</span>{' '}
+                    completed
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                      Household Tasks
+                    </h2>
+                    {taskSummary.urgentTasks.length > 0 && (
+                      <span
+                        data-testid="urgent-tasks-badge"
+                        className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs whitespace-nowrap"
+                      >
+                        <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>Urgent Tasks:</span>
+                        <span className="font-mono tabular-nums">
+                          {taskSummary.urgentTasks.length}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              {onOpenTab && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTab('tasks')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span>Open Tasks</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className="p-5 sm:p-6">
+              {taskSummary.activeTasks.length === 0 ? (
+                <div className="py-6 text-center space-y-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    No active household tasks pending for {householdName}.
+                  </p>
+                  {onOpenTab && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenTab('tasks')}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-teal-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-900 transition-colors"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Schedule First Task</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {taskSummary.activeTasks.slice(0, 5).map((task) => {
+                    const isOverdue = Boolean(task.dueDate) && task.dueDate < todayStr;
+                    const isDueToday = task.dueDate === todayStr;
+                    const isUrgentDue = isOverdue || isDueToday;
+
+                    return (
+                      <div
+                        key={task.id}
+                        className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {task.title}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {task.assignedTo} · {task.category} · {task.status}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isUrgentDue ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-red-300 bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white whitespace-nowrap">
+                              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>{isOverdue ? 'Urgent · Past Due' : 'Urgent · Due Today'}</span>
+                            </span>
+                          ) : (
+                            <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              Due {task.dueDate || '—'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {taskSummary.activeTasks.length > 5 && onOpenTab && (
+                    <div className="pt-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => onOpenTab('tasks')}
+                        className="text-xs font-semibold text-teal-800 dark:text-teal-300 hover:underline"
+                      >
+                        View all {taskSummary.activeTasks.length} active tasks →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      {/* Unified Daily Spiritual Widget */}
+      <section
+        aria-label="Daily Spiritual"
+        className="rounded-xl border border-indigo-200/90 dark:border-indigo-900/60 bg-white dark:bg-slate-900 overflow-hidden shadow-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/30 px-5 py-4">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-indigo-800 dark:text-indigo-300">
+              {prayerSelectionMode === 'random' ? 'Random Selection' : 'Fixed Daily Rotation'} ·{' '}
+              {currentSpiritualPrayer.tradition} ·{' '}
+              <span className="font-mono tabular-nums">
+                {prayerIndex + 1}/{spiritualPrayers.length}
+              </span>
+            </p>
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              Daily Spiritual
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleRandomSpiritualPrayer}
+              className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Random</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStepSpiritualPrayer(-1)}
+              aria-label="Previous spiritual prayer"
+              className="rounded-md border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-800 p-1.5 text-indigo-900 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-slate-700"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {(prayerIndex !== defaultPrayerIdx || prayerSelectionMode === 'random') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPrayerIndex(defaultPrayerIdx);
+                  setPrayerSelectionMode('rotation');
+                }}
+                className="rounded-md border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+              >
+                Today
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => handleStepSpiritualPrayer(1)}
+              aria-label="Next spiritual prayer"
+              className="rounded-md border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-800 p-1.5 text-indigo-900 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-slate-700"
+            >
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {/* Prayer Selector Strip */}
+        <div
+          className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 dark:border-slate-800 px-5 py-2.5 bg-slate-50/50 dark:bg-slate-900/60"
+          role="tablist"
+          aria-label="Select prayer"
+        >
+          {spiritualPrayers.map((prayer, idx) => {
+            const isSelected = idx === prayerIndex;
+            const isAssignedToday = prayer.assignedDayOfWeek === now.getDay() && idx < 7;
+            const dayTag =
+              idx < 7 && prayer.assignedWeekday ? `${prayer.assignedWeekday.slice(0, 3)} · ` : '';
+            return (
+              <button
+                key={prayer.id}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => {
+                  setPrayerIndex(idx);
+                  setPrayerSelectionMode('rotation');
+                }}
+                className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  isSelected
+                    ? 'border-indigo-700 bg-indigo-700 text-white'
+                    : isAssignedToday
+                    ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 text-amber-950 dark:text-amber-200 hover:bg-amber-100/70'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-slate-700'
+                }`}
+              >
+                {dayTag}
+                {prayer.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Selected Prayer Content with Expand Toggle */}
+        <div className="p-5 sm:p-6 space-y-4">
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {currentSpiritualPrayer.occasion}
+            </p>
+            <h3 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+              {currentSpiritualPrayer.title}
+            </h3>
+          </div>
+
+          {!isPrayerExpanded ? (
+            <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-300 italic">
+              &ldquo;{currentSpiritualPrayer.excerpt}&rdquo;
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <div className="space-y-2.5 text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                {currentSpiritualPrayer.paragraphs.map((paragraph, pIdx) => (
+                  <p key={pIdx} className={pIdx === 0 ? 'italic' : ''}>
+                    {paragraph}
+                  </p>
+                ))}
+              </div>
+              <div className="border-t border-indigo-100 dark:border-slate-800 pt-3">
+                <p className="text-xs font-semibold text-indigo-900 dark:text-indigo-300">
+                  Family Devotion Note
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  {currentSpiritualPrayer.reflection}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-3">
+            <button
+              type="button"
+              aria-expanded={isPrayerExpanded}
+              onClick={() => setIsPrayerExpanded((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/50 px-3.5 py-1.5 text-xs font-bold text-indigo-900 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors whitespace-nowrap shrink-0"
+            >
+              {isPrayerExpanded ? (
+                <>
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Collapse</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Expand</span>
+                </>
+              )}
+            </button>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isPrayerExpanded
+                ? 'Showing full prayer text and reflection'
+                : 'Click Expand to read the full prayer text'}
+            </span>
+          </div>
+
+          {/* Family Prayer Requests Add-On */}
+          <div className="border-t border-indigo-100 dark:border-slate-800 pt-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                  🙏 Family Prayer Requests
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Share a family intention to remember during Morning and Evening prayers
+                </p>
+              </div>
+              <span className="font-mono tabular-nums text-[11px] font-semibold text-indigo-800 dark:text-indigo-300">
+                {prayerRequests.length} active
+              </span>
+            </div>
+
+            {onAddPrayerRequest && (
+              <form
+                onSubmit={handleSubmitPrayerRequest}
+                className="flex flex-col gap-2 sm:flex-row sm:items-center"
+              >
+                <select
+                  aria-label="Prayer request category"
+                  value={prayerCategoryInput}
+                  onChange={(e) =>
+                    setPrayerCategoryInput(e.target.value as NonNullable<PrayerRequest['category']>)
+                  }
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-indigo-700 focus:outline-none sm:w-40 shrink-0"
+                >
+                  <option value="Family Peace">Family Peace</option>
+                  <option value="Healing">Healing</option>
+                  <option value="Thanksgiving">Thanksgiving</option>
+                  <option value="Guidance">Guidance</option>
+                  <option value="Provision">Provision</option>
+                </select>
+                <input
+                  type="text"
+                  value={prayerIntentionInput}
+                  onChange={(e) => setPrayerIntentionInput(e.target.value)}
+                  placeholder="Write a prayer intention for the family..."
+                  className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-indigo-700 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!prayerIntentionInput.trim()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Add Intention</span>
+                </button>
+              </form>
+            )}
+
+            {prayerRequests.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 px-3.5 py-3 text-xs text-slate-500 dark:text-slate-400">
+                No prayer intentions added yet. Add a family intention above to lift up together.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {prayerRequests.map((req) => {
+                  const hasPrayed = activeMemberId
+                    ? req.prayedByMemberIds.includes(activeMemberId)
+                    : false;
+                  const canDelete = Boolean(
+                    activeMember?.isAdmin || (activeMemberId && req.authorId === activeMemberId)
+                  );
+                  return (
+                    <div
+                      key={req.id}
+                      className="flex flex-col gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                          {req.intention}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {req.category || 'Family Peace'} · Requested by {req.authorName} ·{' '}
+                          <span className="font-mono tabular-nums">{req.createdAt.slice(0, 10)}</span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onTogglePrayedRequest && (
+                          <button
+                            type="button"
+                            onClick={() => onTogglePrayedRequest(req.id)}
+                            aria-pressed={hasPrayed}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                              hasPrayed
+                                ? 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <Heart
+                              className={`h-3 w-3 ${hasPrayed ? 'fill-current' : ''}`}
+                              aria-hidden="true"
+                            />
+                            <span className="font-mono tabular-nums">
+                              Prayed ({req.prayedByMemberIds.length})
+                            </span>
+                          </button>
+                        )}
+                        {onDeletePrayerRequest && canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => onDeletePrayerRequest(req.id)}
+                            aria-label="Delete prayer request"
+                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Dashboard Grid: Daily Catholic Scriptures + Daily Affirmations + Daily Motivational Quotes */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* 1. Daily Catholic Readings & Saint of the Day */}
+        <section
+          aria-label="Daily Catholic Readings and Saint of the Day"
+          className="lg:col-span-2 rounded-xl border border-amber-200/90 dark:border-amber-900/50 bg-gradient-to-b from-amber-50/70 via-white to-white dark:from-amber-950/20 dark:via-slate-900 dark:to-slate-900 overflow-hidden flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-3 border-b border-amber-200/60 dark:border-amber-900/40 bg-amber-50/70 dark:bg-amber-950/30 px-6 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-600 text-white shrink-0">
+                  <BookOpen className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-amber-800 dark:text-amber-300 truncate">
+                    {selectedReadingDate.toLocaleDateString('en-US', {
+                      month: 'short',
+                      day: 'numeric',
+                    })}{' '}
+                    · {currentReading.liturgicalContext}
+                  </p>
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                    📖 Daily Catholic Readings &amp; Saint of the Day
+                  </h2>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {onOpenDailyReadings && (
+                  <button
+                    type="button"
+                    onClick={onOpenDailyReadings}
+                    className="mr-1 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-slate-700 whitespace-nowrap"
+                  >
+                    Open Prayers &amp; Readings
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setReadingOffset((o) => o - 1)}
+                  aria-label="Previous day readings"
+                  className="rounded-md border border-amber-200 dark:border-amber-800/70 bg-white dark:bg-slate-800 p-1.5 text-amber-900 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-slate-700"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                {readingOffset !== 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setReadingOffset(0)}
+                    className="rounded-md border border-amber-200 dark:border-amber-800/70 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-slate-700"
+                  >
+                    Today
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setReadingOffset((o) => o + 1)}
+                  aria-label="Next day readings"
+                  className="rounded-md border border-amber-200 dark:border-amber-800/70 bg-white dark:bg-slate-800 p-1.5 text-amber-900 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-slate-700"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <div className="relative h-40 w-full overflow-hidden border-b border-amber-100 dark:border-amber-900/40 bg-amber-50 dark:bg-slate-800">
+              {!scriptureImgFailed ? (
+                <img
+                  src={SCRIPTURE_IMAGE}
+                  alt="Open Catholic Bible in morning light on an oak table"
+                  referrerPolicy="no-referrer"
+                  onError={() => setScriptureImgFailed(true)}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center bg-gradient-to-r from-amber-100 to-amber-50 dark:from-amber-950/50 dark:to-slate-900">
+                  <span className="text-3xl" aria-hidden="true">
+                    📖
+                  </span>
+                </div>
+              )}
+              <div
+                className="pointer-events-none absolute inset-0 bg-gradient-to-t from-amber-950/30 via-transparent to-transparent"
+                aria-hidden="true"
+              />
+            </div>
+
+            <div className="p-6 space-y-4">
+              {/* Mass Readings Breakdown */}
+              <div className="space-y-3">
+                <div>
+                  <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">
+                    📜 First Reading · {currentReading.firstReadingCitation}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                    &ldquo;{currentReading.firstReadingText}&rdquo;
+                  </p>
+                </div>
+
+                <div className="border-t border-amber-100 dark:border-slate-800 pt-2.5">
+                  <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">
+                    🎵 Responsorial Psalm · {currentReading.psalmCitation}
+                  </p>
+                  <p className="mt-0.5 text-xs italic text-slate-700 dark:text-slate-300">
+                    R. {currentReading.psalmResponse}
+                  </p>
+                </div>
+
+                {currentReading.secondReadingCitation && currentReading.secondReadingText && (
+                  <div className="border-t border-amber-100 dark:border-slate-800 pt-2.5">
+                    <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">
+                      ✉️ Second Reading · {currentReading.secondReadingCitation}
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                      &ldquo;{currentReading.secondReadingText}&rdquo;
+                    </p>
+                  </div>
+                )}
+
+                <div className="border-t border-amber-100 dark:border-slate-800 pt-2.5">
+                  <p className="font-display text-sm font-bold text-amber-900 dark:text-amber-200">
+                    ✝️ Gospel · {currentReading.gospelCitation}
+                  </p>
+                  <blockquote className="mt-1 text-sm leading-relaxed text-slate-800 dark:text-slate-200 italic">
+                    &ldquo;{currentReading.gospelText}&rdquo;
+                  </blockquote>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-amber-100 dark:border-amber-900/40 bg-amber-50/50 dark:bg-amber-950/25 p-3.5">
+                <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">🌿 Family Reflection</p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                  {currentReading.familyReflection}
+                </p>
+              </div>
+
+              {/* Saint of the Day */}
+              <div className="rounded-lg border border-amber-200/80 dark:border-amber-800/50 bg-gradient-to-r from-amber-50/70 to-orange-50/40 dark:from-amber-950/35 dark:to-orange-950/25 p-3.5">
+                <p className="text-xs font-semibold text-amber-950 dark:text-amber-200">
+                  🕊️ Saint of the Day · {activeSaintName}
+                </p>
+                <p className="mt-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300/90">{activeSaintMeta}</p>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-300">{activeSaintBio}</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 3. Daily Affirmations */}
+        <section
+          aria-label="Daily Affirmations"
+          className="rounded-xl border border-emerald-200/90 dark:border-emerald-900/50 bg-gradient-to-b from-emerald-50/70 via-white to-white dark:from-emerald-950/20 dark:via-slate-900 dark:to-slate-900 overflow-hidden flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-3 border-b border-emerald-200/60 dark:border-emerald-900/40 bg-emerald-50/70 dark:bg-emerald-950/30 px-6 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-700 text-white shrink-0">
+                  <HeartHandshake className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-emerald-800 dark:text-emerald-300 truncate">
+                    Focus · {currentAffirmation.focus}
+                  </p>
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                    💚 Daily Affirmations
+                  </h2>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setAffirmationOffset((o) => o - 1)}
+                  aria-label="Previous affirmation"
+                  className="rounded-md border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-800 p-1.5 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-slate-700"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                {affirmationOffset !== 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAffirmationOffset(0)}
+                    className="rounded-md border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-slate-700"
+                  >
+                    Today
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAffirmationOffset((o) => o + 1)}
+                  aria-label="Next affirmation"
+                  className="rounded-md border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-800 p-1.5 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-slate-700"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="font-display text-base font-semibold leading-relaxed text-slate-900 dark:text-slate-100">
+                {currentAffirmation.statement}
+              </p>
+              <div className="rounded-lg border border-emerald-100 dark:border-emerald-900/40 bg-emerald-50/50 dark:bg-emerald-950/25 p-3.5">
+                <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-300">🌱 Today&apos;s Practice</p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                  {currentAffirmation.practice}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 5. Daily Motivational Quotes */}
+        <section
+          aria-label="Daily Motivational Quotes"
+          className="rounded-xl border border-rose-200/90 dark:border-rose-900/50 bg-gradient-to-b from-rose-50/70 via-white to-white dark:from-rose-950/20 dark:via-slate-900 dark:to-slate-900 overflow-hidden flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-3 border-b border-rose-200/60 dark:border-rose-900/40 bg-rose-50/70 dark:bg-rose-950/30 px-6 py-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-700 text-white shrink-0">
+                  <Quote className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-rose-800 dark:text-rose-300 truncate">
+                    Theme · {currentQuote.theme}
+                  </p>
+                  <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                    ✨ Daily Motivational Quotes
+                  </h2>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setQuoteOffset((o) => o - 1)}
+                  aria-label="Previous quote"
+                  className="rounded-md border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-800 p-1.5 text-rose-900 dark:text-rose-200 hover:bg-rose-50 dark:hover:bg-slate-700"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                {quoteOffset !== 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setQuoteOffset(0)}
+                    className="rounded-md border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-rose-900 dark:text-rose-200 hover:bg-rose-50 dark:hover:bg-slate-700"
+                  >
+                    Today
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setQuoteOffset((o) => o + 1)}
+                  aria-label="Next quote"
+                  className="rounded-md border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-800 p-1.5 text-rose-900 dark:text-rose-200 hover:bg-rose-50 dark:hover:bg-slate-700"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <blockquote className="font-display text-base font-semibold leading-relaxed text-slate-900 dark:text-slate-100">
+                &ldquo;{currentQuote.quote}&rdquo;
+              </blockquote>
+              <p className="border-t border-rose-100 dark:border-slate-800 pt-3 text-xs font-semibold text-rose-800 dark:text-rose-300">
+                💫 — {currentQuote.author}
+              </p>
+            </div>
+          </div>
+        </section>
+      </div>
+
+    </div>
+  );
+}

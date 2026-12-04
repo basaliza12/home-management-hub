@@ -1,0 +1,8 @@
+{
+  "name": "Home Management Hub",
+  "description": "Household requests inventory, bills & utilities scheduler, and monthly payment tracker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

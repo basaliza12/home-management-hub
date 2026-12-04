@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Home Management Hub — Household Requests &amp; Utilities Manager</title>
+    <meta
+      name="description"
+      content="Home Management Hub for managing household requests across 7 room categories, recurring utility & school fees bills, calendar due dates, and monthly spending."
+    />
+    <meta property="og:title" content="Home Management Hub — Household Requests &amp; Utilities Manager" />
+    <meta
+      property="og:description"
+      content="Manage household supply requests, recurring UEDCL/NWSC, school fees and home utility bills, due-date calendars, and monthly balances."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#134e4a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="HomeMgmtHub" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('home_management_hub_state_v1') || localStorage.getItem('basaliza_hub_state_v1');
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            var mode = parsed && parsed.preferences && parsed.preferences.colorMode;
+            if (mode === 'dark') {
+              document.documentElement.classList.add('dark');
+              document.documentElement.style.colorScheme = 'dark';
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-teal-900/15 selection:text-teal-950 dark:selection:bg-teal-400/20 dark:selection:text-teal-100">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

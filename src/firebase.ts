@@ -1,0 +1,543 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  sendPasswordResetEmail,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  onSnapshot,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
+import { getDefaultMemberRights, isMumMember } from './data/householdCatalog';
+import type { CurrencyCode, FamilyMember, HubState, MemberRights } from './types/hub';
+import { isSystemAdminMember } from './utils/auth';
+
+const app = initializeApp(firebaseConfig);
+
+let firestoreInstance;
+try {
+  firestoreInstance = initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  }, firebaseConfig.firestoreDatabaseId);
+} catch {
+  firestoreInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+}
+
+export const db = firestoreInstance;
+export const auth = getAuth(app);
+export const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId;
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export async function testConnection(): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return;
+    }
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+      } catch (retryError) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          return;
+        }
+        if (
+          retryError instanceof Error &&
+          retryError.message.includes('the client is offline')
+        ) {
+          console.error('Please check your Firebase configuration.');
+        }
+      }
+    }
+  }
+}
+
+void testConnection();
+
+export function mapFirebaseAuthErrorMessage(error: unknown): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '').toLowerCase()
+      : '';
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === 'object' && 'message' in error
+      ? String((error as { message?: unknown }).message ?? '')
+      : '';
+
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address registered with Firebase Authentication.';
+  }
+  if (code === 'auth/user-not-found') {
+    return 'No Firebase Authentication account exists for that email address yet. Verify your email or ask Admin for a temporary PIN.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication > Sign-in method). Enable Email/Password or contact Admin.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many password reset requests were made. Please wait a few minutes before requesting another reset email.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network timeout while contacting Firebase Authentication. Please check your internet connection and try again.';
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return 'Google sign-in popup was closed before completing Cloud Firestore authorization.';
+  }
+  if (code === 'auth/missing-email') {
+    return 'Please enter your registered email address.';
+  }
+  return rawMessage || 'Unable to complete Firebase Authentication request.';
+}
+
+export async function sendFirebasePasswordResetEmail(email: string): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid registered email address.');
+  }
+  try {
+    await sendPasswordResetEmail(auth, cleanEmail);
+  } catch (error) {
+    throw new Error(mapFirebaseAuthErrorMessage(error));
+  }
+}
+
+export async function signInWithGoogleForCloudSync(): Promise<User> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try {
+    const result = await signInWithPopup(auth, provider);
+    return result.user;
+  } catch (error) {
+    throw new Error(mapFirebaseAuthErrorMessage(error));
+  }
+}
+
+export async function signOutFirebaseAuth(): Promise<void> {
+  await signOut(auth);
+}
+
+export interface HouseholdFirestoreMeta {
+  householdName?: string;
+  currency?: CurrencyCode;
+}
+
+export interface FirestoreMemberDoc {
+  id: string;
+  householdId: string;
+  householdOwnerUid: string;
+  name: string;
+  firstName?: string;
+  middleName?: string;
+  surname?: string;
+  role: FamilyMember['role'];
+  email: string;
+  phone?: string;
+  birthday?: string;
+  dietaryNotes?: string;
+  accountLabel?: string;
+  isAdmin: boolean;
+  invitationStatus?: 'Pending' | 'Accepted';
+  rights: MemberRights;
+  isOnline?: boolean;
+  lastSeenAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedByUid?: string;
+}
+
+function normalizeRightsForFirestore(member: FamilyMember): MemberRights {
+  const defaults = getDefaultMemberRights(
+    member.role,
+    Boolean(member.isAdmin),
+    isMumMember(member)
+  );
+  return {
+    canManageBills: Boolean(member.rights?.canManageBills ?? defaults.canManageBills),
+    canValidateRequests: Boolean(
+      member.rights?.canValidateRequests ?? defaults.canValidateRequests
+    ),
+    canApproveRequests: Boolean(
+      member.rights?.canApproveRequests ?? defaults.canApproveRequests
+    ),
+    canValidateMeals: Boolean(member.rights?.canValidateMeals ?? defaults.canValidateMeals),
+    canAssignTasks: Boolean(member.rights?.canAssignTasks ?? defaults.canAssignTasks),
+    canEditCalendar: Boolean(member.rights?.canEditCalendar ?? defaults.canEditCalendar),
+    canManageLedger: Boolean(member.rights?.canManageLedger ?? defaults.canManageLedger),
+    canEditInventory: Boolean(member.rights?.canEditInventory ?? defaults.canEditInventory),
+  };
+}
+
+function clampString(value: string | undefined, maxLen: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, maxLen);
+}
+
+export function sanitizeMemberForFirestore(
+  member: FamilyMember,
+  householdId = 'hh-primary',
+  householdOwnerUid?: string,
+  updatedByUid?: string
+): FirestoreMemberDoc {
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const ownerUid = (
+    householdOwnerUid?.trim() ||
+    updatedByUid?.trim() ||
+    auth.currentUser?.uid ||
+    'system'
+  ).slice(0, 128);
+  const isSysAdmin = isSystemAdminMember(member);
+  const accountLabel = clampString(member.accountLabel, 60);
+
+  if (isSysAdmin) {
+    const adminDoc: FirestoreMemberDoc = {
+      id: member.id.slice(0, 128),
+      householdId: cleanHouseholdId,
+      householdOwnerUid: ownerUid,
+      name: (member.name.trim() || 'System Administrator').slice(0, 120),
+      role: 'System Administrator',
+      email: (member.email.trim() || 'admin@homemanagementhub.com').slice(0, 160),
+      isAdmin: true,
+      rights: getDefaultMemberRights('System Administrator', true, false),
+      createdAt: (member.createdAt || new Date().toISOString()).slice(0, 64),
+      updatedAt: new Date().toISOString().slice(0, 64),
+    };
+    if (accountLabel) {
+      adminDoc.accountLabel = accountLabel;
+    }
+    if (typeof member.isOnline === 'boolean') {
+      adminDoc.isOnline = member.isOnline;
+    }
+    const adminLastSeenAt = clampString(member.lastSeenAt, 64);
+    if (adminLastSeenAt) {
+      adminDoc.lastSeenAt = adminLastSeenAt;
+    }
+    if (updatedByUid && updatedByUid.length <= 128) {
+      adminDoc.updatedByUid = updatedByUid;
+    }
+    return adminDoc;
+  }
+
+  const docData: FirestoreMemberDoc = {
+    id: member.id.slice(0, 128),
+    householdId: cleanHouseholdId,
+    householdOwnerUid: ownerUid,
+    name: (member.name.trim() || 'Family Member').slice(0, 120),
+    role: member.role,
+    email: (member.email.trim() || '—').slice(0, 160),
+    isAdmin: Boolean(member.isAdmin),
+    rights: normalizeRightsForFirestore(member),
+    createdAt: (member.createdAt || new Date().toISOString()).slice(0, 64),
+    updatedAt: new Date().toISOString().slice(0, 64),
+  };
+
+  const phone = clampString(member.phone, 40);
+  const firstName = clampString(member.firstName, 60);
+  const middleName = clampString(member.middleName, 60);
+  const surname = clampString(member.surname, 60);
+  const birthday = clampString(member.birthday, 20);
+  const dietaryNotes = clampString(member.dietaryNotes, 300);
+  const lastSeenAt = clampString(member.lastSeenAt, 64);
+
+  if (phone) docData.phone = phone;
+  if (firstName) docData.firstName = firstName;
+  if (middleName) docData.middleName = middleName;
+  if (surname) docData.surname = surname;
+  if (birthday) docData.birthday = birthday;
+  if (dietaryNotes) docData.dietaryNotes = dietaryNotes;
+  if (accountLabel) docData.accountLabel = accountLabel;
+  if (member.invitationStatus === 'Pending' || member.invitationStatus === 'Accepted') {
+    docData.invitationStatus = member.invitationStatus;
+  }
+  if (typeof member.isOnline === 'boolean') {
+    docData.isOnline = member.isOnline;
+  }
+  if (lastSeenAt) {
+    docData.lastSeenAt = lastSeenAt;
+  }
+  if (updatedByUid && updatedByUid.length <= 128) {
+    docData.updatedByUid = updatedByUid;
+  }
+
+  return docData;
+}
+
+async function ensureHouseholdDocInFirestore(
+  householdId = 'hh-primary',
+  meta?: HouseholdFirestoreMeta
+): Promise<string> {
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const path = `households/${cleanHouseholdId}`;
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid) {
+    throw new Error('Firebase authentication is required before syncing household records.');
+  }
+  try {
+    const hhRef = doc(db, 'households', cleanHouseholdId);
+    const snap = await getDoc(hhRef);
+    const nowIso = new Date().toISOString().slice(0, 64);
+    const cleanName = (meta?.householdName?.trim() || 'Household Workspace').slice(0, 120);
+    const currency: CurrencyCode = meta?.currency === 'USD' ? 'USD' : 'UGX';
+
+    if (!snap.exists()) {
+      await setDoc(hhRef, {
+        householdId: cleanHouseholdId,
+        householdName: cleanName,
+        currency,
+        ownerUid: currentUid.slice(0, 128),
+        adminUids: [currentUid.slice(0, 128)],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      return currentUid.slice(0, 128);
+    }
+
+    const existing = snap.data() as {
+      ownerUid?: string;
+      adminUids?: string[];
+      createdAt?: string;
+      householdName?: string;
+      currency?: CurrencyCode;
+    };
+    const ownerUid = (existing.ownerUid || currentUid).slice(0, 128);
+    const existingAdmins = Array.isArray(existing.adminUids)
+      ? existing.adminUids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [ownerUid];
+    const adminUids = existingAdmins.includes(ownerUid)
+      ? existingAdmins.slice(0, 10)
+      : [ownerUid, ...existingAdmins].slice(0, 10);
+
+    await setDoc(hhRef, {
+      householdId: cleanHouseholdId,
+      householdName: cleanName || existing.householdName || 'Household Workspace',
+      currency: meta?.currency ? currency : (existing.currency === 'USD' ? 'USD' : 'UGX'),
+      ownerUid,
+      adminUids,
+      createdAt: (existing.createdAt || nowIso).slice(0, 64),
+      updatedAt: nowIso,
+    });
+    return ownerUid;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncMemberToFirestore(
+  member: FamilyMember,
+  householdId = 'hh-primary',
+  householdMeta?: HouseholdFirestoreMeta,
+  knownOwnerUid?: string
+): Promise<void> {
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const path = `households/${cleanHouseholdId}/members/${member.id}`;
+  try {
+    const ownerUid =
+      knownOwnerUid ?? (await ensureHouseholdDocInFirestore(cleanHouseholdId, householdMeta));
+    const memberRef = doc(db, 'households', cleanHouseholdId, 'members', member.id);
+    const existingSnap = await getDoc(memberRef);
+    const payload = sanitizeMemberForFirestore(
+      member,
+      cleanHouseholdId,
+      ownerUid,
+      auth.currentUser?.uid
+    );
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Partial<FirestoreMemberDoc>;
+      if (existingData.createdAt) {
+        payload.createdAt = String(existingData.createdAt).slice(0, 64);
+      }
+      if (existingData.householdOwnerUid) {
+        payload.householdOwnerUid = String(existingData.householdOwnerUid).slice(0, 128);
+      }
+    }
+    await setDoc(memberRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncAllMembersToFirestore(
+  members: FamilyMember[],
+  householdId = 'hh-primary',
+  householdMeta?: HouseholdFirestoreMeta
+): Promise<void> {
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const ownerUid = await ensureHouseholdDocInFirestore(cleanHouseholdId, householdMeta);
+  for (const member of members) {
+    await syncMemberToFirestore(member, cleanHouseholdId, householdMeta, ownerUid);
+  }
+}
+
+export async function syncMemberPresenceToFirestore(
+  memberId: string,
+  isOnline: boolean,
+  lastSeenAt: string,
+  householdId = 'hh-primary'
+): Promise<void> {
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid) return;
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const cleanMemberId = memberId.trim().slice(0, 128);
+  if (!cleanMemberId) return;
+  const path = `households/${cleanHouseholdId}/members/${cleanMemberId}`;
+  try {
+    const memberRef = doc(db, 'households', cleanHouseholdId, 'members', cleanMemberId);
+    const snap = await getDoc(memberRef);
+    if (!snap.exists()) return;
+    await updateDoc(memberRef, {
+      isOnline: Boolean(isOnline),
+      lastSeenAt: lastSeenAt.slice(0, 64),
+      updatedAt: new Date().toISOString().slice(0, 64),
+      updatedByUid: currentUid.slice(0, 128),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteMemberFromFirestore(
+  memberId: string,
+  householdId = 'hh-primary'
+): Promise<void> {
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const path = `households/${cleanHouseholdId}/members/${memberId}`;
+  try {
+    await deleteDoc(doc(db, 'households', cleanHouseholdId, 'members', memberId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function isBootstrappedAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return (
+    normalized === 'admin@homemanagementhub.com' ||
+    normalized === 'admin@homemanagementhub.local' ||
+    normalized === 'homemanagement-hub.com' ||
+    normalized === 'basaliza12@gmail.com'
+  );
+}
+
+export function isFirebaseAdminEmail(
+  email?: string | null,
+  knownAdminEmails: string[] = []
+): boolean {
+  if (!email) return false;
+  if (isBootstrappedAdminEmail(email)) {
+    return true;
+  }
+  const normalized = email.trim().toLowerCase();
+  return knownAdminEmails.some((e) => e.trim().toLowerCase() === normalized);
+}
+
+export function subscribeToFirestoreMembers(
+  firebaseUser: User,
+  householdId: string,
+  onMembers: (members: FirestoreMemberDoc[]) => void,
+  onError: (error: unknown) => void,
+  isAppAdmin = false
+): Unsubscribe {
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const path = `households/${cleanHouseholdId}/members`;
+  const membersRef = collection(db, 'households', cleanHouseholdId, 'members');
+  const q = isBootstrappedAdminEmail(firebaseUser.email)
+    ? membersRef
+    : isAppAdmin
+    ? query(membersRef, where('householdOwnerUid', '==', firebaseUser.uid))
+    : query(membersRef, where('email', '==', firebaseUser.email ?? ''));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const records: FirestoreMemberDoc[] = snapshot.docs.map(
+        (d) => d.data() as FirestoreMemberDoc
+      );
+      onMembers(records);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}

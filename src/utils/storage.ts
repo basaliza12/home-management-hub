@@ -1,0 +1,865 @@
+import {
+  createPublishedProductionState,
+  createSeedState,
+  getDefaultMemberRights,
+  isMumMember,
+  mergeCatalogRecipes,
+  purgeTestDataForDeployment,
+  syncDailyPrayerRequests,
+  syncMemberBirthdaysToEvents,
+} from '../data/householdCatalog';
+
+export { purgeTestDataForDeployment };
+import {
+  BillCategory,
+  BillEntry,
+  CurrencyCode,
+  FamilyMember,
+  HouseholdRequest,
+  HubState,
+  ProofAttachment,
+  RecurringBillRule,
+  ShoppingItem,
+  TaskPriority,
+} from '../types/hub';
+import { createSeedDeviceSyncs } from './deviceSync';
+import { createDefaultNotificationPrefs } from './notifications';
+
+export const PRIMARY_HOUSEHOLD_ID = 'hh-primary';
+const STORAGE_KEY = 'home_management_hub_state_v1';
+const LEGACY_STORAGE_KEY = 'basaliza_hub_state_v1';
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+export function toMonthKey(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`;
+}
+
+export function formatDueDateForMonth(year: number, monthIndex: number, day: number): string {
+  const maxDay = new Date(year, monthIndex + 1, 0).getDate();
+  const safeDay = Math.min(Math.max(1, day), maxDay);
+  return `${year}-${pad2(monthIndex + 1)}-${pad2(safeDay)}`;
+}
+
+function addMonths(base: Date, delta: number): Date {
+  return new Date(base.getFullYear(), base.getMonth() + delta, 1);
+}
+
+function getMonthTargetsForFrequency(rule: RecurringBillRule, referenceDate: Date): Date[] {
+  const currentMonth = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 1);
+  if (rule.frequency === 'Monthly' || rule.frequency === 'Bi-Weekly') {
+    return [currentMonth, addMonths(currentMonth, 1)];
+  }
+  if (rule.frequency === 'Quarterly') {
+    return [currentMonth, addMonths(currentMonth, 3)];
+  }
+  if (rule.frequency === 'Termly') {
+    return [currentMonth, addMonths(currentMonth, 4)];
+  }
+  return [currentMonth, addMonths(currentMonth, 12)];
+}
+
+export function syncRecurringCycles(
+  state: HubState,
+  referenceDate = new Date()
+): { nextState: HubState; addedCount: number } {
+  const existingKeys = new Set(
+    state.bills.map((b) => b.cycleKey).filter((k): k is string => Boolean(k))
+  );
+  const newBills: BillEntry[] = [];
+  const updatedRules: RecurringBillRule[] = state.recurringRules.map((rule) => {
+    if (!rule.autoGenerate) return rule;
+
+    const targetMonths = getMonthTargetsForFrequency(rule, referenceDate);
+    let latestCycle = rule.lastGeneratedCycle;
+
+    for (const target of targetMonths) {
+      const y = target.getFullYear();
+      const m = target.getMonth();
+      const ym = `${y}-${pad2(m + 1)}`;
+
+      if (rule.frequency === 'Bi-Weekly') {
+        const firstDay = rule.dueDay <= 14 ? rule.dueDay : 1;
+        const secondDay = Math.min(firstDay + 14, 28);
+        for (const d of [firstDay, secondDay]) {
+          const cycleKey = `${rule.id}_${ym}-${pad2(d)}`;
+          if (!existingKeys.has(cycleKey)) {
+            existingKeys.add(cycleKey);
+            newBills.push({
+              id: `bill-${rule.id}-${ym}-${pad2(d)}-${Math.random().toString(36).slice(2, 6)}`,
+              category: rule.category,
+              title: rule.title,
+              dueDate: formatDueDateForMonth(y, m, d),
+              amountDue: rule.amount,
+              amountPaid: 0,
+              status: 'Pending',
+              requestedBy: rule.requestedBy ?? state.familyMembers.find((m) => m.role !== 'System Administrator')?.name ?? 'Head of Household',
+              recurringRuleId: rule.id,
+              cycleKey,
+              createdAt: new Date().toISOString(),
+            });
+            latestCycle = ym;
+          }
+        }
+      } else {
+        const cycleKey = `${rule.id}_${ym}`;
+        if (!existingKeys.has(cycleKey)) {
+          existingKeys.add(cycleKey);
+          newBills.push({
+            id: `bill-${rule.id}-${ym}-${Math.random().toString(36).slice(2, 6)}`,
+            category: rule.category,
+            title: rule.title,
+            dueDate: formatDueDateForMonth(y, m, rule.dueDay),
+            amountDue: rule.amount,
+            amountPaid: 0,
+            status: 'Pending',
+            requestedBy: rule.requestedBy ?? state.familyMembers.find((m) => m.role !== 'System Administrator')?.name ?? 'Head of Household',
+            recurringRuleId: rule.id,
+            cycleKey,
+            createdAt: new Date().toISOString(),
+          });
+          latestCycle = ym;
+        }
+      }
+    }
+
+    return {
+      ...rule,
+      lastGeneratedCycle: latestCycle,
+    };
+  });
+
+  if (newBills.length === 0) {
+    return { nextState: state, addedCount: 0 };
+  }
+
+  return {
+    nextState: {
+      ...state,
+      recurringRules: updatedRules,
+      bills: [...state.bills, ...newBills],
+      lastCycleSyncAt: new Date().toISOString(),
+    },
+    addedCount: newBills.length,
+  };
+}
+
+export function forceTriggerRecurringCycles(
+  state: HubState,
+  targetRuleId?: string,
+  referenceDate = new Date()
+): { nextState: HubState; addedCount: number; summaryLabel: string } {
+  const baseSync = syncRecurringCycles(state, referenceDate);
+  let workingState = baseSync.nextState;
+  let totalAdded = baseSync.addedCount;
+
+  const existingKeys = new Set(
+    workingState.bills.map((b) => b.cycleKey).filter((k): k is string => Boolean(k))
+  );
+
+  const forcedBills: BillEntry[] = [];
+  const rulesToProcess = workingState.recurringRules.filter((r) =>
+    targetRuleId ? r.id === targetRuleId : r.autoGenerate
+  );
+
+  const updatedRules = workingState.recurringRules.map((rule) => {
+    if (!rulesToProcess.some((r) => r.id === rule.id)) return rule;
+
+    const ruleBills = workingState.bills
+      .filter((b) => b.recurringRuleId === rule.id)
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+    let nextMonthDate: Date;
+    if (ruleBills.length > 0) {
+      const lastDue = new Date(`${ruleBills[ruleBills.length - 1].dueDate}T00:00:00`);
+      const stepMonths =
+        rule.frequency === 'Annual'
+          ? 12
+          : rule.frequency === 'Termly'
+          ? 4
+          : rule.frequency === 'Quarterly'
+          ? 3
+          : 1;
+      nextMonthDate = new Date(lastDue.getFullYear(), lastDue.getMonth() + stepMonths, 1);
+    } else {
+      nextMonthDate = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 1);
+    }
+
+    const y = nextMonthDate.getFullYear();
+    const m = nextMonthDate.getMonth();
+    const ym = `${y}-${pad2(m + 1)}`;
+    const cycleKey =
+      rule.frequency === 'Bi-Weekly'
+        ? `${rule.id}_${ym}-${pad2(rule.dueDay <= 14 ? rule.dueDay : 1)}`
+        : `${rule.id}_${ym}`;
+
+    const alreadyAddedInSync =
+      baseSync.addedCount > 0 &&
+      baseSync.nextState.bills.some(
+        (b) =>
+          b.recurringRuleId === rule.id &&
+          !state.bills.some((orig) => orig.id === b.id)
+      );
+
+    if (!alreadyAddedInSync && !existingKeys.has(cycleKey)) {
+      existingKeys.add(cycleKey);
+      const dueDay =
+        rule.frequency === 'Bi-Weekly' ? (rule.dueDay <= 14 ? rule.dueDay : 1) : rule.dueDay;
+      forcedBills.push({
+        id: `bill-${rule.id}-${ym}-forced-${Math.random().toString(36).slice(2, 6)}`,
+        category: rule.category,
+        title: rule.title,
+        dueDate: formatDueDateForMonth(y, m, dueDay),
+        amountDue: rule.amount,
+        amountPaid: 0,
+        status: 'Pending',
+        requestedBy: rule.requestedBy ?? workingState.familyMembers.find((m) => m.role !== 'System Administrator')?.name ?? 'Head of Household',
+        recurringRuleId: rule.id,
+        cycleKey,
+        createdAt: new Date().toISOString(),
+      });
+      totalAdded += 1;
+      return { ...rule, lastGeneratedCycle: ym };
+    }
+
+    return rule;
+  });
+
+  workingState = {
+    ...workingState,
+    recurringRules: updatedRules,
+    bills: [...workingState.bills, ...forcedBills],
+    lastCycleSyncAt: new Date().toISOString(),
+  };
+
+  return {
+    nextState: workingState,
+    addedCount: totalAdded,
+    summaryLabel:
+      totalAdded > 0
+        ? `Generated ${totalAdded} upcoming bill cycle${totalAdded === 1 ? '' : 's'}.`
+        : 'All recurring bill cycles are already up to date.',
+  };
+}
+
+export function normalizeHubState(
+  parsed: Partial<HubState>,
+  fallbackHouseholdId = PRIMARY_HOUSEHOLD_ID
+): HubState {
+  const defaults = createPublishedProductionState();
+  const resolvedHouseholdId = parsed.preferences?.householdId ?? fallbackHouseholdId;
+  if (!parsed || !Array.isArray(parsed.requests) || !Array.isArray(parsed.bills)) {
+    return {
+      ...defaults,
+      preferences: {
+        ...defaults.preferences,
+        householdId: resolvedHouseholdId,
+      },
+    };
+  }
+
+  const rawMembers =
+    Array.isArray(parsed.familyMembers) && parsed.familyMembers.length > 0
+      ? parsed.familyMembers
+      : defaults.familyMembers;
+
+  const familyMembers: FamilyMember[] = rawMembers.map((rawMember) => {
+    const m = rawMember as FamilyMember & {
+      defaultBillSplitPct?: unknown;
+      isContributor?: unknown;
+    };
+    const emailLower = (m.email ?? '').toLowerCase();
+    const isHouseholdAdminId = m.id.startsWith('mem-hh-admin-');
+    const isPrimaryAdmin =
+      !isHouseholdAdminId &&
+      (m.id === 'mem-admin' ||
+        m.id.startsWith('mem-admin-') ||
+        emailLower === 'admin@homemanagementhub.com' ||
+        emailLower === 'homemanagement-hub.com' ||
+        emailLower === 'admin@homemanagementhub.local' ||
+        m.role === 'System Administrator');
+    const isHouseholdAdminAccount =
+      isHouseholdAdminId || (Boolean(m.isAdmin) && !isPrimaryAdmin);
+    const isSysAdmin = isPrimaryAdmin && !isHouseholdAdminAccount;
+    const resolvedAdmin = isSysAdmin || isHouseholdAdminAccount ? true : Boolean(m.isAdmin);
+    const resolvedRole: FamilyMember['role'] = isSysAdmin
+      ? 'System Administrator'
+      : (m.role === 'System Administrator' && isHouseholdAdminAccount ? 'Head of Household' : m.role);
+    const defaultNotifPrefs = createDefaultNotificationPrefs();
+    const normalizedPrefs = m.notificationPrefs
+      ? {
+          enabled: m.notificationPrefs.enabled ?? true,
+          browserPush: m.notificationPrefs.browserPush ?? true,
+          categories: {
+            ...defaultNotifPrefs.categories,
+            ...(m.notificationPrefs.categories ?? {}),
+          },
+        }
+      : defaultNotifPrefs;
+
+    if (isSysAdmin) {
+      return {
+        id: m.id,
+        name: m.name?.trim() || 'System Administrator',
+        role: 'System Administrator',
+        email: m.email?.trim() || 'admin@homemanagementhub.local',
+        accountLabel: m.accountLabel?.trim() || 'sysadmin',
+        isAdmin: true,
+        rights: getDefaultMemberRights('System Administrator', true, false),
+        notificationPrefs: normalizedPrefs,
+        pinHash: m.pinHash,
+        pinSalt: m.pinSalt,
+        mustChangePin: m.mustChangePin,
+        tempPinIssuedAt: m.tempPinIssuedAt,
+        invitationToken: m.invitationToken,
+        invitationStatus: m.invitationStatus,
+        invitedAt: m.invitedAt,
+        createdAt: m.createdAt || new Date().toISOString(),
+        isOnline: typeof m.isOnline === 'boolean' ? m.isOnline : undefined,
+        lastSeenAt:
+          typeof m.lastSeenAt === 'string' && m.lastSeenAt.trim()
+            ? m.lastSeenAt
+            : undefined,
+      };
+    }
+
+      const accountLabel =
+        m.id === 'mem-1'
+          ? m.accountLabel ?? 'Head of House Account'
+          : m.id === 'mem-2'
+          ? m.accountLabel ?? "Mum's Account"
+          : m.accountLabel;
+      const mumFlag = isMumMember({ ...m, accountLabel });
+      const defaultRights = getDefaultMemberRights(resolvedRole, resolvedAdmin, mumFlag);
+
+      const cleanMember: FamilyMember = {
+        id: m.id,
+        name: m.name,
+        firstName: m.firstName,
+        middleName: m.middleName,
+        surname: m.surname,
+        role: resolvedRole,
+        email: m.email,
+        phone: m.phone,
+        photoUrl: m.photoUrl,
+        birthday: m.birthday,
+        dietaryNotes: m.dietaryNotes,
+        isAdmin: resolvedAdmin,
+        accountLabel,
+        rights: {
+          ...defaultRights,
+          ...(m.rights ?? {}),
+          canValidateRequests:
+            m.rights?.canValidateRequests ?? defaultRights.canValidateRequests,
+          canValidateMeals: m.rights?.canValidateMeals ?? defaultRights.canValidateMeals,
+        },
+        notificationPrefs: normalizedPrefs,
+        pinHash: m.pinHash,
+        pinSalt: m.pinSalt,
+        mustChangePin: m.mustChangePin,
+        tempPinIssuedAt: m.tempPinIssuedAt,
+        invitationToken: m.invitationToken,
+        invitationStatus: m.invitationStatus,
+        invitedAt: m.invitedAt,
+        createdAt: m.createdAt,
+        isOnline: typeof m.isOnline === 'boolean' ? m.isOnline : undefined,
+        lastSeenAt:
+          typeof m.lastSeenAt === 'string' && m.lastSeenAt.trim()
+            ? m.lastSeenAt
+            : undefined,
+      };
+      return cleanMember;
+    });
+
+    const recurringRules = Array.isArray(parsed.recurringRules)
+      ? parsed.recurringRules
+      : defaults.recurringRules;
+
+    const normalizedBills: BillEntry[] = parsed.bills.map((rawBill) => {
+      const b = rawBill as BillEntry & { splits?: unknown };
+      const matchingRule = recurringRules.find((r) => r.id === b.recurringRuleId);
+      const fallbackRequester =
+        b.requestedBy ??
+        matchingRule?.requestedBy ??
+        familyMembers.find((m) => m.role !== 'System Administrator')?.name ??
+        'Head of Household';
+      const { splits: _removedSplits, ...restBill } = b;
+      void _removedSplits;
+      return {
+        ...restBill,
+        requestedBy: fallbackRequester,
+      };
+    });
+
+    const defaultActiveMemberId =
+      familyMembers.find((m) => m.isAdmin)?.id ?? familyMembers[0]?.id ?? 'mem-admin';
+
+    const rawEvents = Array.isArray(parsed.events) ? parsed.events : defaults.events;
+    const syncedEvents = syncMemberBirthdaysToEvents(familyMembers, rawEvents);
+    const rawShoppingList = Array.isArray(parsed.shoppingList)
+      ? parsed.shoppingList
+      : defaults.shoppingList;
+    const syncedShoppingList = syncApprovedRequestsToShoppingList(
+      parsed.requests,
+      rawShoppingList
+    );
+
+    const householdName = parsed.preferences?.householdName ?? 'Home Management Hub';
+    const emailInvitationRuleEnabled = parsed.preferences?.emailInvitationRuleEnabled ?? false;
+    const rawMessages = Array.isArray(parsed.messages) ? parsed.messages : defaults.messages;
+
+    const migrated: HubState = {
+      familyMembers,
+      announcements: Array.isArray(parsed.announcements)
+        ? parsed.announcements
+        : defaults.announcements,
+      messages: rawMessages,
+      notifications: Array.isArray(parsed.notifications)
+        ? parsed.notifications
+        : defaults.notifications,
+      requests: parsed.requests,
+      customRequestItems:
+        parsed.customRequestItems && typeof parsed.customRequestItems === 'object'
+          ? parsed.customRequestItems
+          : {},
+      prayerRequests: syncDailyPrayerRequests(
+        Array.isArray(parsed.prayerRequests) ? parsed.prayerRequests : []
+      ),
+      recurringRules,
+      bills: normalizedBills,
+      expenses: Array.isArray(parsed.expenses) ? parsed.expenses : defaults.expenses,
+      meals: Array.isArray(parsed.meals) ? parsed.meals : defaults.meals,
+      recipes: mergeCatalogRecipes(parsed.recipes),
+      tasks: Array.isArray(parsed.tasks)
+        ? parsed.tasks.map((t) => {
+            const rawPrio = String(t.priority ?? 'Medium');
+            const normalizedPrio: TaskPriority =
+              rawPrio === 'Urgent' || rawPrio === 'High'
+                ? 'High'
+                : rawPrio === 'Low'
+                ? 'Low'
+                : 'Medium';
+            return { ...t, priority: normalizedPrio };
+          })
+        : defaults.tasks,
+      events: syncMemberBirthdaysToEvents(familyMembers, syncedEvents),
+      ledgerAccounts: Array.isArray(parsed.ledgerAccounts)
+        ? parsed.ledgerAccounts
+        : defaults.ledgerAccounts,
+      ledgerTransactions: Array.isArray(parsed.ledgerTransactions)
+        ? parsed.ledgerTransactions
+        : defaults.ledgerTransactions,
+      categoryBudgets: Array.isArray(parsed.categoryBudgets)
+        ? parsed.categoryBudgets
+        : defaults.categoryBudgets,
+      shoppingList: syncedShoppingList,
+      inventory: Array.isArray(parsed.inventory)
+        ? parsed.inventory.map((item) => {
+            const defaultMatch = defaults.inventory.find((d) => d.id === item.id);
+            const withHistory =
+              Array.isArray(item.usageHistory) && item.usageHistory.length > 0
+                ? item
+                : defaultMatch?.usageHistory
+                ? { ...item, usageHistory: defaultMatch.usageHistory }
+                : item;
+            return {
+              ...withHistory,
+              lowStockEmailAlert: item.lowStockEmailAlert ?? true,
+            };
+          })
+        : defaults.inventory,
+      socialPosts: Array.isArray(parsed.socialPosts)
+        ? parsed.socialPosts
+        : defaults.socialPosts ?? [],
+      preferences: {
+        householdId: resolvedHouseholdId,
+        currency: parsed.preferences?.currency ?? 'UGX',
+        householdName,
+        monthlySpendingCap:
+          typeof parsed.preferences?.monthlySpendingCap === 'number'
+            ? parsed.preferences.monthlySpendingCap
+            : defaults.preferences.monthlySpendingCap,
+        accentTheme: parsed.preferences?.accentTheme ?? 'teal',
+        colorMode: parsed.preferences?.colorMode === 'dark' ? 'dark' : 'light',
+        activeMemberId: parsed.preferences?.activeMemberId ?? defaultActiveMemberId,
+        defaultInventoryAlertThreshold:
+          typeof parsed.preferences?.defaultInventoryAlertThreshold === 'number'
+            ? Math.max(0, parsed.preferences.defaultInventoryAlertThreshold)
+            : 2,
+        emailInvitationRuleEnabled,
+        autoSignoutMinutes:
+          typeof parsed.preferences?.autoSignoutMinutes === 'number'
+            ? parsed.preferences.autoSignoutMinutes
+            : defaults.preferences.autoSignoutMinutes ?? 5,
+        strictExternalEmailBlocked:
+          parsed.preferences?.strictExternalEmailBlocked ??
+          defaults.preferences.strictExternalEmailBlocked ??
+          true,
+        requireMealValidation:
+          parsed.preferences?.requireMealValidation ??
+          defaults.preferences.requireMealValidation ??
+          false,
+        autoGenerateRecurringBills:
+          parsed.preferences?.autoGenerateRecurringBills ??
+          defaults.preferences.autoGenerateRecurringBills ??
+          true,
+        residenceAddress: parsed.preferences?.residenceAddress,
+        residenceAddedBy: parsed.preferences?.residenceAddedBy,
+        residenceAddedAt: parsed.preferences?.residenceAddedAt,
+        residenceNotes: parsed.preferences?.residenceNotes,
+        residenceSetupCompleted: parsed.preferences?.residenceSetupCompleted,
+        categoryAlertThresholds: parsed.preferences?.categoryAlertThresholds,
+      },
+      lastCycleSyncAt: parsed.lastCycleSyncAt ?? defaults.lastCycleSyncAt,
+      lastSyncedAt: parsed.lastSyncedAt ?? parsed.lastCycleSyncAt ?? defaults.lastSyncedAt,
+      deviceSyncs: Array.isArray(parsed.deviceSyncs) ? parsed.deviceSyncs : [],
+      auditLogs:
+        Array.isArray(parsed.auditLogs) && parsed.auditLogs.length > 0
+          ? parsed.auditLogs
+          : defaults.auditLogs ?? [],
+    };
+
+  return syncRecurringCycles(migrated).nextState;
+}
+
+export function loadHubState(): HubState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (!raw) {
+      const seeded = createPublishedProductionState();
+      const withId: HubState = {
+        ...seeded,
+        preferences: { ...seeded.preferences, householdId: PRIMARY_HOUSEHOLD_ID },
+      };
+      const { nextState } = syncRecurringCycles(withId);
+      saveHubState(nextState);
+      return nextState;
+    }
+    const parsed = JSON.parse(raw) as Partial<HubState>;
+    const normalized = normalizeHubState(parsed, PRIMARY_HOUSEHOLD_ID);
+    saveHubState(normalized);
+    return normalized;
+  } catch {
+    const fallback = createPublishedProductionState();
+    return {
+      ...fallback,
+      preferences: { ...fallback.preferences, householdId: PRIMARY_HOUSEHOLD_ID },
+    };
+  }
+}
+
+export function saveHubState(state: HubState): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export function formatMoney(amount: number, currency: CurrencyCode = 'UGX'): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  if (currency === 'USD') {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      maximumFractionDigits: 2,
+    }).format(safe);
+  }
+  return `UGX ${new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: 0,
+  }).format(Math.round(safe))}`;
+}
+
+export function downloadTextFile(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function escapeCsvCell(value: string | number | undefined): string {
+  const str = value === undefined ? '' : String(value);
+  if (/[",\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+const BILL_KEYWORD_RULES: { keywords: string[]; category: BillCategory }[] = [
+  {
+    keywords: ['uedcl', 'yaka', 'electricity', 'electric', 'umeme', 'power', 'kwh'],
+    category: 'Electricity(UEDCL)',
+  },
+  {
+    keywords: ['nwsc', 'water', 'sewerage', 'national water'],
+    category: 'Water(NWSC)',
+  },
+  {
+    keywords: ['rent', 'landlord', 'lease', 'tenancy', 'housing', 'apartment'],
+    category: 'Rent',
+  },
+  {
+    keywords: ['garbage', 'waste', 'trash', 'refuse', 'rubbish', 'kcca', 'bin'],
+    category: 'Garbage Collection',
+  },
+  {
+    keywords: ['internet', 'wifi', 'wi-fi', 'fiber', 'broadband', 'router', 'data'],
+    category: 'Home Internet',
+  },
+  {
+    keywords: ['tv', 'television', 'dstv', 'gotv', 'startimes', 'bouquet', 'decoder', 'cable'],
+    category: 'Television Subscription',
+  },
+  {
+    keywords: ['security', 'guard', 'alarm', 'patrol', 'cctv', 'watch'],
+    category: 'Security',
+  },
+  {
+    keywords: ['school', 'fees', 'tuition', 'term', 'bursar', 'academy', 'college'],
+    category: 'School fees',
+  },
+];
+
+export interface BillCategorySuggestion {
+  category: BillCategory;
+  reason: string;
+}
+
+export function suggestBillCategory(
+  billName: string,
+  recurringRules: RecurringBillRule[] = [],
+  previousBills: BillEntry[] = []
+): BillCategorySuggestion | null {
+  const normalized = billName.trim().toLowerCase();
+  if (normalized.length < 2) return null;
+
+  // 1. Check matching recurring rules first
+  for (const rule of recurringRules) {
+    const ruleTitle = rule.title.toLowerCase();
+    const provider = (rule.providerAccount ?? '').toLowerCase();
+    const tokens = normalized.split(/\s+/).filter((t) => t.length >= 3);
+    if (
+      ruleTitle.includes(normalized) ||
+      (provider && provider.includes(normalized)) ||
+      tokens.some((tok) => ruleTitle.includes(tok) || (provider && provider.includes(tok)))
+    ) {
+      return {
+        category: rule.category,
+        reason: `Matched recurring rule "${rule.title}"`,
+      };
+    }
+  }
+
+  // 2. Check explicit utility keywords (e.g., NWSC, UEDCL, Rent, Fiber, etc.)
+  for (const rule of BILL_KEYWORD_RULES) {
+    const matchedKeyword = rule.keywords.find((kw) => normalized.includes(kw));
+    if (matchedKeyword) {
+      return {
+        category: rule.category,
+        reason: `Matched keyword "${matchedKeyword.toUpperCase()}"`,
+      };
+    }
+  }
+
+  // 3. Check previous bill history
+  const sortedPrev = [...previousBills].sort((a, b) => b.dueDate.localeCompare(a.dueDate));
+  const tokens = normalized.split(/\s+/).filter((t) => t.length >= 3);
+  for (const bill of sortedPrev) {
+    const prevTitle = bill.title.toLowerCase();
+    if (
+      prevTitle.includes(normalized) ||
+      normalized.includes(prevTitle) ||
+      tokens.some((tok) => prevTitle.includes(tok))
+    ) {
+      return {
+        category: bill.category,
+        reason: `Matched previous bill "${bill.title}"`,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function upsertApprovedRequestInShoppingList(
+  request: HouseholdRequest,
+  shoppingList: ShoppingItem[],
+  approverName?: string
+): ShoppingItem[] {
+  const sourceLabel = `Approved by ${approverName ?? request.approvedBy ?? 'Dad'}`;
+  const existingIdx = shoppingList.findIndex(
+    (item) =>
+      item.sourceRequestId === request.id ||
+      (!item.sourceRequestId &&
+        item.name.trim().toLowerCase() === request.item.trim().toLowerCase() &&
+        item.category === request.category)
+  );
+
+  if (existingIdx >= 0) {
+    return shoppingList.map((item, idx) =>
+      idx === existingIdx
+        ? {
+            ...item,
+            name: request.item,
+            category: request.category,
+            quantity: request.quantity,
+            estimatedPrice: request.estimatedCost,
+            addedFrom: sourceLabel,
+            sourceRequestId: request.id,
+          }
+        : item
+    );
+  }
+
+  const newItem: ShoppingItem = {
+    id: `shop-req-${request.id}-${Math.random().toString(36).slice(2, 6)}`,
+    name: request.item,
+    category: request.category,
+    quantity: request.quantity,
+    estimatedPrice: request.estimatedCost,
+    checked: false,
+    addedFrom: sourceLabel,
+    sourceRequestId: request.id,
+  };
+  return [newItem, ...shoppingList];
+}
+
+export function syncApprovedRequestsToShoppingList(
+  requests: HouseholdRequest[],
+  shoppingList: ShoppingItem[]
+): ShoppingItem[] {
+  let nextList = [...shoppingList];
+  for (const req of requests) {
+    if (req.status === 'Approved') {
+      const alreadyLinked = nextList.some((item) => item.sourceRequestId === req.id);
+      if (!alreadyLinked) {
+        nextList = upsertApprovedRequestInShoppingList(req, nextList, req.approvedBy);
+      }
+    }
+  }
+  return nextList;
+}
+
+function compressImageDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.onload = () => {
+      const rawUrl = String(reader.result ?? '');
+      const img = new Image();
+      img.onerror = () => resolve(rawUrl);
+      img.onload = () => {
+        const maxDim = 960;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const scale = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * scale);
+          height = Math.round(height * scale);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function readFileAsProofAttachment(
+  file: File,
+  uploadedBy: string,
+  note?: string
+): Promise<ProofAttachment> {
+  if (file.size > 4 * 1024 * 1024) {
+    throw new Error('File must be under 4 MB.');
+  }
+  let dataUrl = '';
+  let mimeType = file.type || 'application/octet-stream';
+
+  if (mimeType.startsWith('image/')) {
+    dataUrl = await compressImageDataUrl(file);
+    mimeType = 'image/jpeg';
+  } else {
+    if (file.size > 1.5 * 1024 * 1024) {
+      throw new Error('PDF / document attachments must be under 1.5 MB for offline storage.');
+    }
+    dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read file.'));
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  return {
+    id: `proof-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    fileName: file.name,
+    mimeType,
+    dataUrl,
+    uploadedBy,
+    uploadedAt: new Date().toISOString(),
+    note: note?.trim() || undefined,
+  };
+}
+
+export function readFileAsMemberPhoto(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    return Promise.reject(new Error('Please choose a valid image file (JPG, PNG, or WebP).'));
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    return Promise.reject(new Error('Photo must be under 5 MB.'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the selected photo.'));
+    reader.onload = () => {
+      const rawUrl = String(reader.result ?? '');
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unsupported image format.'));
+      img.onload = () => {
+        const size = 256;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = Math.max(0, (img.width - minSide) / 2);
+        const sy = Math.max(0, (img.height - minSide) / 2);
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = rawUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function readFileAsSocialPhoto(file: File): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    return Promise.reject(new Error('Please select a valid image file (JPG, PNG, or WebP).'));
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    return Promise.reject(new Error('Photo must be under 5 MB.'));
+  }
+  return compressImageDataUrl(file);
+}
