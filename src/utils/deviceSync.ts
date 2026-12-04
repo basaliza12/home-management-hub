@@ -1,7 +1,7 @@
 import { DeviceSyncRecord, FamilyMember } from '../types/hub';
 
-const DEVICE_ID_KEY = 'home_hub_device_id_v1';
-const DEVICE_NAME_KEY = 'home_hub_device_name_v1';
+let inMemoryDeviceId: string | null = null;
+let inMemoryDeviceName: string | null = null;
 
 export function detectPlatformLabel(): string {
   if (typeof navigator === 'undefined') return 'Web Browser';
@@ -31,36 +31,20 @@ export function detectPlatformLabel(): string {
 
 export function getOrCreateDeviceId(): string {
   if (typeof window === 'undefined') return 'dev-browser-1';
-  try {
-    const existing = localStorage.getItem(DEVICE_ID_KEY);
-    if (existing) return existing;
-    const generated = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-    localStorage.setItem(DEVICE_ID_KEY, generated);
-    return generated;
-  } catch {
-    return 'dev-browser-1';
+  if (!inMemoryDeviceId) {
+    inMemoryDeviceId = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   }
+  return inMemoryDeviceId;
 }
 
 export function getStoredDeviceName(): string {
   const fallback = `This Device (${detectPlatformLabel()})`;
-  if (typeof window === 'undefined') return fallback;
-  try {
-    return localStorage.getItem(DEVICE_NAME_KEY) || fallback;
-  } catch {
-    return fallback;
-  }
+  return inMemoryDeviceName || fallback;
 }
 
 export function saveStoredDeviceName(name: string): string {
   const cleaned = name.trim() || `This Device (${detectPlatformLabel()})`;
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(DEVICE_NAME_KEY, cleaned);
-    } catch {
-      // Ignore storage errors gracefully
-    }
-  }
+  inMemoryDeviceName = cleaned;
   return cleaned;
 }
 

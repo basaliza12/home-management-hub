@@ -145,7 +145,12 @@ export function SettingsView({
     setPasskeyNotice(null);
     setPasskeyBusy(true);
     try {
-      const res = await registerPasskeyCredential(activeMember.id, activeMember.name, preferences.householdName);
+      const res = await registerPasskeyCredential(
+        activeMember.id,
+        activeMember.name,
+        preferences.householdName,
+        preferences.householdId
+      );
       if (!res.success) {
         setPasskeyError(res.error ?? 'Failed to register biometric passkey.');
         return;

@@ -27,6 +27,11 @@ import {
   WEEKLY_SAINT_PRAYERS,
   getSaintPrayerForDayOfWeek,
 } from '../data/householdCatalog';
+import {
+  getCachedDevotionState,
+  saveDevotionStateToSupabase,
+  subscribeDevotionState,
+} from '../lib/supabaseSync';
 import { DailyLiturgyPayload, PrayerRequest } from '../types/hub';
 
 interface DailyReadingsViewProps {
@@ -43,7 +48,7 @@ interface DailyReadingsViewProps {
   onDeletePrayerRequest?: (id: string) => void;
 }
 
-const READINGS_CACHE_KEY = 'hmh_daily_readings_cache_v1';
+const inMemoryReadingsCache: Record<string, DailyLiturgyPayload> = {};
 
 type TextScale = 'compact' | 'standard' | 'large';
 type PrayerSectionTab = 'prayers' | 'readings' | 'requests';
@@ -72,29 +77,16 @@ function getDayOfYear(date: Date): number {
 }
 
 function loadCachedReadings(): Record<string, DailyLiturgyPayload> {
-  try {
-    const raw = localStorage.getItem(READINGS_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, DailyLiturgyPayload>;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+  return inMemoryReadingsCache;
 }
 
 function saveCachedReading(payload: DailyLiturgyPayload): void {
-  try {
-    const cache = loadCachedReadings();
-    cache[payload.date] = payload;
-    const keys = Object.keys(cache).sort();
-    if (keys.length > 400) {
-      for (const oldKey of keys.slice(0, keys.length - 400)) {
-        delete cache[oldKey];
-      }
+  inMemoryReadingsCache[payload.date] = payload;
+  const keys = Object.keys(inMemoryReadingsCache).sort();
+  if (keys.length > 400) {
+    for (const oldKey of keys.slice(0, keys.length - 400)) {
+      delete inMemoryReadingsCache[oldKey];
     }
-    localStorage.setItem(READINGS_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // Ignore storage quota errors
   }
 }
 
@@ -198,41 +190,37 @@ export function DailyReadingsView({
   const [selectedSaintDayOverride, setSelectedSaintDayOverride] = useState<number | null>(null);
   const [prayerCategoryInput, setPrayerCategoryInput] =
     useState<NonNullable<PrayerRequest['category']>>('Family Peace');
-  const [morningReminderTime, setMorningReminderTime] = useState<string>(() => {
-    return localStorage.getItem('hmh_morning_prayer_time') || '07:00';
-  });
-  const [eveningReminderTime, setEveningReminderTime] = useState<string>(() => {
-    return localStorage.getItem('hmh_evening_prayer_time') || '20:30';
-  });
+  const initialDevotion = useMemo(() => getCachedDevotionState(), []);
+  const [morningReminderTime, setMorningReminderTime] = useState<string>(
+    initialDevotion.morningReminderTime
+  );
+  const [eveningReminderTime, setEveningReminderTime] = useState<string>(
+    initialDevotion.eveningReminderTime
+  );
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [reminderFeedback, setReminderFeedback] = useState<string | null>(null);
 
-  const [morningPrayedDates, setMorningPrayedDates] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = localStorage.getItem('hmh_morning_prayed_v1');
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [morningPrayedDates, setMorningPrayedDates] = useState<Record<string, boolean>>(
+    initialDevotion.morningPrayedDates
+  );
 
-  const [eveningPrayedDates, setEveningPrayedDates] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = localStorage.getItem('hmh_evening_prayed_v1');
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [eveningPrayedDates, setEveningPrayedDates] = useState<Record<string, boolean>>(
+    initialDevotion.eveningPrayedDates
+  );
 
-  const [customIntentions, setCustomIntentions] = useState<Record<string, string[]>>(() => {
-    try {
-      const raw = localStorage.getItem('hmh_devotion_intentions_v1');
-      return raw ? JSON.parse(raw) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [customIntentions, setCustomIntentions] = useState<Record<string, string[]>>(
+    initialDevotion.customIntentions
+  );
+
+  useEffect(() => {
+    return subscribeDevotionState((next) => {
+      setMorningReminderTime(next.morningReminderTime);
+      setEveningReminderTime(next.eveningReminderTime);
+      setMorningPrayedDates(next.morningPrayedDates);
+      setEveningPrayedDates(next.eveningPrayedDates);
+      setCustomIntentions(next.customIntentions);
+    });
+  }, []);
 
   const [newIntentionInput, setNewIntentionInput] = useState('');
 
@@ -297,25 +285,23 @@ export function DailyReadingsView({
   const toggleMorningPrayed = () => {
     const next = { ...morningPrayedDates, [selectedDate]: !isMorningPrayed };
     setMorningPrayedDates(next);
-    try {
-      localStorage.setItem('hmh_morning_prayed_v1', JSON.stringify(next));
-    } catch {}
+    void saveDevotionStateToSupabase({ morningPrayedDates: next }).catch(() => {});
   };
 
   const toggleEveningPrayed = () => {
     const next = { ...eveningPrayedDates, [selectedDate]: !isEveningPrayed };
     setEveningPrayedDates(next);
-    try {
-      localStorage.setItem('hmh_evening_prayed_v1', JSON.stringify(next));
-    } catch {}
+    void saveDevotionStateToSupabase({ eveningPrayedDates: next }).catch(() => {});
   };
 
-  const handleSaveReminderSettings = (e: React.FormEvent) => {
+  const handleSaveReminderSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      localStorage.setItem('hmh_morning_prayer_time', morningReminderTime);
-      localStorage.setItem('hmh_evening_prayer_time', eveningReminderTime);
-      setReminderFeedback('Prayer reminder schedule updated successfully.');
+      await saveDevotionStateToSupabase({
+        morningReminderTime,
+        eveningReminderTime,
+      });
+      setReminderFeedback('Prayer reminder schedule synced across devices.');
       setTimeout(() => {
         setReminderFeedback(null);
         setShowSettingsModal(false);
@@ -342,9 +328,7 @@ export function DailyReadingsView({
     const nextMap = { ...customIntentions, [selectedDate]: nextList };
     setCustomIntentions(nextMap);
     setNewIntentionInput('');
-    try {
-      localStorage.setItem('hmh_devotion_intentions_v1', JSON.stringify(nextMap));
-    } catch {}
+    void saveDevotionStateToSupabase({ customIntentions: nextMap }).catch(() => {});
   };
 
   const loadReadingsForDate = useCallback(

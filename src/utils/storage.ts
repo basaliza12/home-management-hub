@@ -26,8 +26,7 @@ import { createSeedDeviceSyncs } from './deviceSync';
 import { createDefaultNotificationPrefs } from './notifications';
 
 export const PRIMARY_HOUSEHOLD_ID = 'hh-primary';
-const STORAGE_KEY = 'home_management_hub_state_v1';
-const LEGACY_STORAGE_KEY = 'basaliza_hub_state_v1';
+let inMemoryHubStateCache: HubState | null = null;
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -525,37 +524,21 @@ export function normalizeHubState(
 }
 
 export function loadHubState(): HubState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (!raw) {
-      const seeded = createPublishedProductionState();
-      const withId: HubState = {
-        ...seeded,
-        preferences: { ...seeded.preferences, householdId: PRIMARY_HOUSEHOLD_ID },
-      };
-      const { nextState } = syncRecurringCycles(withId);
-      saveHubState(nextState);
-      return nextState;
-    }
-    const parsed = JSON.parse(raw) as Partial<HubState>;
-    const normalized = normalizeHubState(parsed, PRIMARY_HOUSEHOLD_ID);
-    saveHubState(normalized);
-    return normalized;
-  } catch {
-    const fallback = createPublishedProductionState();
-    return {
-      ...fallback,
-      preferences: { ...fallback.preferences, householdId: PRIMARY_HOUSEHOLD_ID },
-    };
+  if (inMemoryHubStateCache) {
+    return inMemoryHubStateCache;
   }
+  const seeded = createPublishedProductionState();
+  const withId: HubState = {
+    ...seeded,
+    preferences: { ...seeded.preferences, householdId: PRIMARY_HOUSEHOLD_ID },
+  };
+  const { nextState } = syncRecurringCycles(withId);
+  inMemoryHubStateCache = nextState;
+  return nextState;
 }
 
 export function saveHubState(state: HubState): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota errors gracefully
-  }
+  inMemoryHubStateCache = state;
 }
 
 export function formatMoney(amount: number, currency: CurrencyCode = 'UGX'): string {

@@ -44,6 +44,14 @@ import {
   syncMemberToFirestore,
 } from './firebase';
 import { useOfflineSync } from './hooks/useOfflineSync';
+import { isSupabaseConfigured, supabaseAnonKey, supabaseUrl } from './lib/supabase';
+import {
+  fetchMultiHouseholdStoreFromSupabase,
+  mapRowToFamilyMember,
+  persistMultiHouseholdStoreToSupabase,
+  subscribeToSupabaseRealtime,
+  syncMemberPresenceToSupabase,
+} from './lib/supabaseSync';
 import {
   createPinRecord,
   findMemberByIdentifier,
@@ -191,6 +199,16 @@ export default function App() {
   const errorTimersRef = useRef<Record<string, number>>({});
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
+  const [supabaseSyncReady, setSupabaseSyncReady] = useState(() => !isSupabaseConfigured());
+  const supabaseBootstrappedRef = useRef<boolean>(!isSupabaseConfigured());
+  const lastSyncedStoreRef = useRef<MultiHouseholdStore | null>(null);
+  const skipNextSupabasePushRef = useRef<MultiHouseholdStore | null>(null);
+  const supabaseSyncTimerRef = useRef<number | null>(null);
+  const supabaseInFlightRef = useRef(false);
+  const supabasePendingFlushRef = useRef(false);
+  const wasOnlineRef = useRef<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const stateRef = useRef<HubState>(state);
   stateRef.current = state;
   const activeHouseholdIdRef = useRef<string>(activeHouseholdId);
@@ -417,6 +435,246 @@ export default function App() {
     },
     [dismissError]
   );
+
+  const flushStoreToSupabase = useCallback(
+    async (targetStore: MultiHouseholdStore) => {
+      if (!isSupabaseConfigured() || !supabaseBootstrappedRef.current) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        supabasePendingFlushRef.current = true;
+        return;
+      }
+      if (supabaseInFlightRef.current) {
+        supabasePendingFlushRef.current = true;
+        return;
+      }
+      supabaseInFlightRef.current = true;
+      try {
+        await persistMultiHouseholdStoreToSupabase(targetStore, lastSyncedStoreRef.current);
+        lastSyncedStoreRef.current = targetStore;
+      } catch (err) {
+        reportError(err, { context: 'household-record' });
+      } finally {
+        supabaseInFlightRef.current = false;
+        if (supabasePendingFlushRef.current) {
+          supabasePendingFlushRef.current = false;
+          void flushStoreToSupabase(multiStoreRef.current);
+        }
+      }
+    },
+    [reportError]
+  );
+
+  // Bootstrap initial store from Supabase & subscribe to real-time cross-device updates
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+
+    let active = true;
+
+    const applyRemoteStore = (remoteStore: MultiHouseholdStore) => {
+      setMultiStore((prev) => {
+        const preservedActiveId =
+          prev.households[prev.activeHouseholdId]
+            ? prev.activeHouseholdId
+            : remoteStore.activeHouseholdId;
+        const authId = authenticatedMemberIdRef.current;
+
+        let households = remoteStore.households;
+        if (authId) {
+          const updatedHouseholds: MultiHouseholdStore['households'] = {};
+          for (const [hhId, ws] of Object.entries(remoteStore.households)) {
+            const localMember = prev.households[hhId]?.state.familyMembers.find(
+              (m) => m.id === authId
+            );
+            updatedHouseholds[hhId] = {
+              ...ws,
+              state: {
+                ...ws.state,
+                familyMembers: ws.state.familyMembers.map((m) => {
+                  if (m.id !== authId) return m;
+                  const localMs = localMember?.lastSeenAt
+                    ? Date.parse(localMember.lastSeenAt) || 0
+                    : 0;
+                  const remoteMs = m.lastSeenAt ? Date.parse(m.lastSeenAt) || 0 : 0;
+                  return {
+                    ...m,
+                    isOnline: true,
+                    lastSeenAt:
+                      localMs > remoteMs && localMember?.lastSeenAt
+                        ? localMember.lastSeenAt
+                        : m.lastSeenAt,
+                  };
+                }),
+              },
+            };
+          }
+          households = updatedHouseholds;
+        }
+
+        const nextStore: MultiHouseholdStore = {
+          ...remoteStore,
+          activeHouseholdId: preservedActiveId,
+          households,
+        };
+        skipNextSupabasePushRef.current = nextStore;
+        lastSyncedStoreRef.current = nextStore;
+        saveMultiHouseholdStore(nextStore);
+        return nextStore;
+      });
+    };
+
+    void fetchMultiHouseholdStoreFromSupabase(
+      multiStoreRef.current,
+      activeHouseholdIdRef.current
+    )
+      .then(({ store: fetchedStore }) => {
+        if (!active) return;
+        applyRemoteStore(fetchedStore);
+        supabaseBootstrappedRef.current = true;
+        setSupabaseSyncReady(true);
+      })
+      .catch((err) => {
+        if (!active) return;
+        reportError(err, { context: 'household-record' });
+        setSupabaseSyncReady(true);
+      });
+
+    const unsubscribe = subscribeToSupabaseRealtime({
+      onMemberChanged: (eventType, memberRow, oldId) => {
+        if (!active || !supabaseBootstrappedRef.current) return;
+        if (eventType === 'DELETE' && oldId) {
+          if (authenticatedMemberIdRef.current === oldId) {
+            setAuthenticatedMemberId(null);
+          }
+          setMultiStore((prev) => {
+            let changed = false;
+            const nextHouseholds: MultiHouseholdStore['households'] = {};
+            for (const [hhId, ws] of Object.entries(prev.households)) {
+              const filtered = ws.state.familyMembers.filter((m) => m.id !== oldId);
+              if (filtered.length !== ws.state.familyMembers.length) {
+                changed = true;
+                nextHouseholds[hhId] = {
+                  ...ws,
+                  state: {
+                    ...ws.state,
+                    familyMembers: filtered,
+                  },
+                };
+              } else {
+                nextHouseholds[hhId] = ws;
+              }
+            }
+            if (!changed) return prev;
+            const nextStore: MultiHouseholdStore = { ...prev, households: nextHouseholds };
+            skipNextSupabasePushRef.current = nextStore;
+            lastSyncedStoreRef.current = nextStore;
+            saveMultiHouseholdStore(nextStore);
+            return nextStore;
+          });
+          return;
+        }
+
+        if (!memberRow) return;
+        const mapped = mapRowToFamilyMember(memberRow);
+        setMultiStore((prev) => {
+          const ws = prev.households[memberRow.household_id];
+          if (!ws) return prev;
+          const exists = ws.state.familyMembers.some((m) => m.id === mapped.id);
+          const isLocallyAuth = mapped.id === authenticatedMemberIdRef.current;
+          const nextMembers = exists
+            ? ws.state.familyMembers.map((m) => {
+                if (m.id !== mapped.id) return m;
+                const localMs = m.lastSeenAt ? Date.parse(m.lastSeenAt) || 0 : 0;
+                const remoteMs = mapped.lastSeenAt ? Date.parse(mapped.lastSeenAt) || 0 : 0;
+                return {
+                  ...mapped,
+                  isOnline: isLocallyAuth ? true : mapped.isOnline,
+                  lastSeenAt:
+                    isLocallyAuth && localMs > remoteMs ? m.lastSeenAt : mapped.lastSeenAt,
+                };
+              })
+            : [...ws.state.familyMembers, mapped];
+
+          const nextStore: MultiHouseholdStore = {
+            ...prev,
+            households: {
+              ...prev.households,
+              [memberRow.household_id]: {
+                ...ws,
+                state: {
+                  ...ws.state,
+                  familyMembers: nextMembers,
+                  events: syncMemberBirthdaysToEvents(nextMembers, ws.state.events),
+                },
+              },
+            },
+          };
+          skipNextSupabasePushRef.current = nextStore;
+          lastSyncedStoreRef.current = nextStore;
+          saveMultiHouseholdStore(nextStore);
+          return nextStore;
+        });
+      },
+      onDatabaseChanged: () => {
+        if (!active || !supabaseBootstrappedRef.current) return;
+        void fetchMultiHouseholdStoreFromSupabase(
+          multiStoreRef.current,
+          activeHouseholdIdRef.current
+        )
+          .then(({ store: freshStore }) => {
+            if (!active) return;
+            applyRemoteStore(freshStore);
+          })
+          .catch(() => {});
+      },
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [reportError]);
+
+  // Debounced diff-sync of multiStore changes to Supabase
+  useEffect(() => {
+    if (!isSupabaseConfigured() || !supabaseBootstrappedRef.current) return;
+    if (skipNextSupabasePushRef.current === multiStore) {
+      skipNextSupabasePushRef.current = null;
+      return;
+    }
+
+    if (!isOnline) {
+      supabasePendingFlushRef.current = true;
+      return;
+    }
+
+    if (supabaseSyncTimerRef.current !== null) {
+      window.clearTimeout(supabaseSyncTimerRef.current);
+    }
+
+    supabaseSyncTimerRef.current = window.setTimeout(() => {
+      supabaseSyncTimerRef.current = null;
+      void flushStoreToSupabase(multiStoreRef.current);
+    }, 200);
+
+    return () => {
+      if (supabaseSyncTimerRef.current !== null) {
+        window.clearTimeout(supabaseSyncTimerRef.current);
+        supabaseSyncTimerRef.current = null;
+      }
+    };
+  }, [multiStore, isOnline, flushStoreToSupabase]);
+
+  // Flush queued local edits & refresh from Supabase when connectivity returns
+  useEffect(() => {
+    const prevOnline = wasOnlineRef.current;
+    wasOnlineRef.current = isOnline;
+    if (!prevOnline && isOnline && isSupabaseConfigured() && supabaseBootstrappedRef.current) {
+      if (supabasePendingFlushRef.current || unsyncedChanges > 0) {
+        supabasePendingFlushRef.current = false;
+        void flushStoreToSupabase(multiStoreRef.current);
+      }
+    }
+  }, [isOnline, unsyncedChanges, flushStoreToSupabase]);
 
   // Track Firebase Authentication state for Cloud Firestore member permissions sync
   useEffect(() => {
@@ -2223,6 +2481,12 @@ export default function App() {
     if (auth.currentUser) {
       void syncMemberPresenceToFirestore(memberId, true, nowIso, targetHh).catch(() => {});
     }
+    if (isSupabaseConfigured()) {
+      void syncMemberPresenceToSupabase(memberId, true, nowIso).catch(() => {});
+      if (prevAuthId && prevAuthId !== memberId) {
+        void syncMemberPresenceToSupabase(prevAuthId, false, nowIso).catch(() => {});
+      }
+    }
     setAuthenticatedMemberId(memberId);
     setActiveTab(loggingInAsSysAdmin ? 'admin' : 'overview');
     if (clearInvite) {
@@ -2248,6 +2512,9 @@ export default function App() {
         status: isOnline ? 'Synced' : 'Offline Pending',
       }),
     }));
+    if (isSupabaseConfigured() && isOnline) {
+      void flushStoreToSupabase(multiStoreRef.current);
+    }
   };
 
   const handleUpdateDeviceName = (nextName: string) => {
@@ -2312,6 +2579,9 @@ export default function App() {
           leavingHouseholdId
         ).catch(() => {});
       }
+      if (isSupabaseConfigured()) {
+        void syncMemberPresenceToSupabase(leavingMemberId, false, nowIso).catch(() => {});
+      }
     }
 
     setAuthenticatedMemberId(null);
@@ -2358,6 +2628,9 @@ export default function App() {
           nowIso,
           activeHouseholdIdRef.current
         ).catch(() => {});
+      }
+      if (isSupabaseConfigured()) {
+        void syncMemberPresenceToSupabase(authenticatedMemberId, true, nowIso).catch(() => {});
       }
     };
 
@@ -2416,6 +2689,22 @@ export default function App() {
         };
       }
       saveMultiHouseholdStore({ ...store, households: nextHouseholds });
+      if (isSupabaseConfigured() && supabaseUrl && supabaseAnonKey) {
+        void fetch(
+          `${supabaseUrl}/rest/v1/household_members?id=eq.${encodeURIComponent(leavingId)}`,
+          {
+            method: 'PATCH',
+            keepalive: true,
+            headers: {
+              apikey: supabaseAnonKey,
+              Authorization: `Bearer ${supabaseAnonKey}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=minimal',
+            },
+            body: JSON.stringify({ is_online: false, last_seen_at: nowIso }),
+          }
+        ).catch(() => {});
+      }
     };
 
     const activityEvents: (keyof WindowEventMap)[] = [
@@ -4151,6 +4440,22 @@ export default function App() {
   };
 
   if (!authenticatedMember) {
+    if (isSupabaseConfigured() && !supabaseSyncReady) {
+      return (
+        <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-slate-50 via-teal-50/30 to-indigo-50/30 text-slate-800 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900 dark:text-slate-100 p-6">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white/90 p-6 text-center shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/90">
+            <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-teal-600 border-t-transparent dark:border-teal-400" />
+            <p className="font-display text-sm font-bold text-slate-900 dark:text-white">
+              Syncing household records...
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Loading households, member profiles, and real-time sync state.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     const isActivationRoute =
       typeof window !== 'undefined' &&
       (window.location.pathname === '/activate-account' ||
@@ -4161,35 +4466,41 @@ export default function App() {
 
     if (isActivationRoute || pendingInviteToken) {
       return (
-        <ActivateAccountView
+        <>
+          <ActivateAccountView
+            householdName={state.preferences.householdName}
+            members={state.familyMembers}
+            households={multiStore.households}
+            colorMode={colorMode}
+            onToggleColorMode={handleToggleColorMode}
+            onAuthenticated={handleAuthenticated}
+            onSetMemberPin={handleSetMemberPin}
+            onForgotPasswordClick={handleNotifyAdminForgotPassword}
+          />
+          <ErrorDisplay errors={appErrors} onDismiss={dismissError} variant="toast" />
+        </>
+      );
+    }
+
+    return (
+      <>
+        <LoginView
           householdName={state.preferences.householdName}
           members={state.familyMembers}
           households={multiStore.households}
+          invitedHouseholdId={invitedHouseholdId}
+          invitedMember={invitedMember}
+          invitedToken={pendingInviteToken}
           colorMode={colorMode}
           onToggleColorMode={handleToggleColorMode}
           onAuthenticated={handleAuthenticated}
           onSetMemberPin={handleSetMemberPin}
           onForgotPasswordClick={handleNotifyAdminForgotPassword}
+          sessionNotice={sessionNotice}
+          onClearSessionNotice={() => setSessionNotice(null)}
         />
-      );
-    }
-
-    return (
-      <LoginView
-        householdName={state.preferences.householdName}
-        members={state.familyMembers}
-        households={multiStore.households}
-        invitedHouseholdId={invitedHouseholdId}
-        invitedMember={invitedMember}
-        invitedToken={pendingInviteToken}
-        colorMode={colorMode}
-        onToggleColorMode={handleToggleColorMode}
-        onAuthenticated={handleAuthenticated}
-        onSetMemberPin={handleSetMemberPin}
-        onForgotPasswordClick={handleNotifyAdminForgotPassword}
-        sessionNotice={sessionNotice}
-        onClearSessionNotice={() => setSessionNotice(null)}
-      />
+        <ErrorDisplay errors={appErrors} onDismiss={dismissError} variant="toast" />
+      </>
     );
   }
 

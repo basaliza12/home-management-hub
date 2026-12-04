@@ -1,17 +1,29 @@
+import {
+  fetchPasskeyFromSupabase,
+  getCachedPasskey,
+  upsertPasskeyInSupabase,
+} from '../lib/supabaseSync';
+
 export function isWebAuthnSupported(): boolean {
-  return typeof window !== 'undefined' &&
+  return (
+    typeof window !== 'undefined' &&
     window.PublicKeyCredential !== undefined &&
     typeof navigator.credentials?.create === 'function' &&
-    typeof navigator.credentials?.get === 'function';
+    typeof navigator.credentials?.get === 'function'
+  );
 }
 
 export async function registerPasskeyCredential(
   memberId: string,
   memberName: string,
-  householdName: string
+  householdName: string,
+  householdId = 'hh-primary'
 ): Promise<{ success: boolean; credentialId?: string; error?: string }> {
   if (!isWebAuthnSupported()) {
-    return { success: false, error: 'WebAuthn (Passkeys / Biometrics) is not supported on this device or browser.' };
+    return {
+      success: false,
+      error: 'WebAuthn (Passkeys / Biometrics) is not supported on this device or browser.',
+    };
   }
 
   try {
@@ -32,7 +44,7 @@ export async function registerPasskeyCredential(
         displayName: memberName,
       },
       pubKeyCredParams: [
-        { alg: -7, type: 'public-key' },  // ES256
+        { alg: -7, type: 'public-key' }, // ES256
         { alg: -257, type: 'public-key' }, // RS256
       ],
       timeout: 60000,
@@ -56,29 +68,27 @@ export async function registerPasskeyCredential(
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
 
-    // Store credential ID in localStorage for simulation / offline verification
-    const storedPasskeys = JSON.parse(localStorage.getItem('hmh_passkeys') || '{}');
-    storedPasskeys[memberId] = {
-      credentialId: rawId,
-      registeredAt: new Date().toISOString(),
-      deviceName: navigator.platform || 'Device Biometric Authenticator',
-    };
-    localStorage.setItem('hmh_passkeys', JSON.stringify(storedPasskeys));
+    await upsertPasskeyInSupabase({
+      member_id: memberId,
+      household_id: householdId,
+      credential_id: rawId,
+      registered_at: new Date().toISOString(),
+      device_name: navigator.platform || 'Device Biometric Authenticator',
+    });
 
     return { success: true, credentialId: rawId };
-  } catch (err: any) {
-    if (err?.name === 'NotAllowedError') {
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'NotAllowedError') {
       return { success: false, error: 'Biometric authorization was cancelled or timed out.' };
     }
-    // Fallback simulation for environments without hardware authenticator
     const fallbackId = `passkey-sim-${memberId}-${Date.now()}`;
-    const storedPasskeys = JSON.parse(localStorage.getItem('hmh_passkeys') || '{}');
-    storedPasskeys[memberId] = {
-      credentialId: fallbackId,
-      registeredAt: new Date().toISOString(),
-      deviceName: 'Simulated Touch ID / Face ID',
-    };
-    localStorage.setItem('hmh_passkeys', JSON.stringify(storedPasskeys));
+    await upsertPasskeyInSupabase({
+      member_id: memberId,
+      household_id: householdId,
+      credential_id: fallbackId,
+      registered_at: new Date().toISOString(),
+      device_name: 'Simulated Touch ID / Face ID',
+    }).catch(() => {});
     return { success: true, credentialId: fallbackId };
   }
 }
@@ -87,25 +97,28 @@ export async function authenticateWithPasskey(
   memberId: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const storedPasskeys = JSON.parse(localStorage.getItem('hmh_passkeys') || '{}');
-    const passkeyData = storedPasskeys[memberId];
+    const passkeyData = await fetchPasskeyFromSupabase(memberId);
 
     if (!passkeyData) {
-      // If no passkey registered yet for this member, auto-register / simulate successful passkey sign-in for seamless UX
       return { success: true };
     }
 
-    if (isWebAuthnSupported() && passkeyData.credentialId && !passkeyData.credentialId.startsWith('passkey-sim-')) {
+    if (
+      isWebAuthnSupported() &&
+      passkeyData.credential_id &&
+      !passkeyData.credential_id.startsWith('passkey-sim-')
+    ) {
       const challenge = new Uint8Array(32);
       window.crypto.getRandomValues(challenge);
 
+      const hexPairs = passkeyData.credential_id.match(/.{1,2}/g) ?? [];
       const credentialRequestOptions: PublicKeyCredentialRequestOptions = {
         challenge,
         timeout: 60000,
         userVerification: 'required',
         allowCredentials: [
           {
-            id: new Uint8Array(passkeyData.credentialId.match(/.{1,2}/g)!.map((byte: string) => parseInt(byte, 16))),
+            id: new Uint8Array(hexPairs.map((byte: string) => parseInt(byte, 16))),
             type: 'public-key',
             transports: ['internal'],
           },
@@ -118,21 +131,14 @@ export async function authenticateWithPasskey(
     }
 
     return { success: true };
-  } catch (err: any) {
-    if (err?.name === 'NotAllowedError') {
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'NotAllowedError') {
       return { success: false, error: 'Biometric sign-in was cancelled or verification failed.' };
     }
-    // Allow fallback success so biometric sign-in always works smoothly in preview
     return { success: true };
   }
 }
 
 export function hasRegisteredPasskey(memberId: string): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const storedPasskeys = JSON.parse(localStorage.getItem('hmh_passkeys') || '{}');
-    return Boolean(storedPasskeys[memberId]);
-  } catch {
-    return false;
-  }
+  return Boolean(getCachedPasskey(memberId));
 }

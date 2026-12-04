@@ -19,7 +19,7 @@ import {
 import { createDefaultNotificationPrefs } from './notifications';
 import { loadHubState, normalizeHubState, PRIMARY_HOUSEHOLD_ID, saveHubState } from './storage';
 
-export const MULTI_HOUSEHOLD_STORAGE_KEY = 'home_management_hub_multi_v2';
+let inMemoryMultiStoreCache: MultiHouseholdStore | null = null;
 
 export function ensureSystemAdminInStore(store: MultiHouseholdStore): MultiHouseholdStore {
   const existingSysAdmin = findSystemAdminInStore(store.households);
@@ -68,61 +68,21 @@ export function ensureSystemAdminInStore(store: MultiHouseholdStore): MultiHouse
 }
 
 export function loadMultiHouseholdStore(): MultiHouseholdStore {
-  try {
-    const raw = localStorage.getItem(MULTI_HOUSEHOLD_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<MultiHouseholdStore>;
-      if (parsed && parsed.households && typeof parsed.households === 'object') {
-        const normalizedHouseholds: Record<string, HouseholdWorkspace> = {};
-        for (const [hhId, ws] of Object.entries(parsed.households)) {
-          if (!ws || !ws.state) continue;
-          const cleanState = normalizeHubState(ws.state, hhId);
-          normalizedHouseholds[hhId] = {
-            householdId: hhId,
-            state: {
-              ...cleanState,
-              preferences: {
-                ...cleanState.preferences,
-                householdId: hhId,
-              },
-            },
-            createdAt: ws.createdAt || cleanState.lastCycleSyncAt || new Date().toISOString(),
-            updatedAt: ws.updatedAt || new Date().toISOString(),
-          };
-        }
-
-        const keys = Object.keys(normalizedHouseholds);
-        if (keys.length > 0) {
-          const activeId =
-            parsed.activeHouseholdId && normalizedHouseholds[parsed.activeHouseholdId]
-              ? parsed.activeHouseholdId
-              : keys[0];
-          const store = ensureSystemAdminInStore({
-            version: 2,
-            activeHouseholdId: activeId,
-            testEnvironment: Boolean(parsed.testEnvironment),
-            households: normalizedHouseholds,
-          });
-          saveMultiHouseholdStore(store);
-          return store;
-        }
-      }
-    }
-  } catch {
-    // Fall back to migrating single-household state cleanly
+  if (inMemoryMultiStoreCache) {
+    return inMemoryMultiStoreCache;
   }
 
-  const legacyState = loadHubState();
-  const primaryId = legacyState.preferences.householdId || PRIMARY_HOUSEHOLD_ID;
+  const initialHubState = loadHubState();
+  const primaryId = initialHubState.preferences.householdId || PRIMARY_HOUSEHOLD_ID;
   const nowIso = new Date().toISOString();
   const initialState: HubState = {
-    ...legacyState,
+    ...initialHubState,
     preferences: {
-      ...legacyState.preferences,
+      ...initialHubState.preferences,
       householdId: primaryId,
     },
   };
-  const migratedStore = ensureSystemAdminInStore({
+  const seededStore = ensureSystemAdminInStore({
     version: 2,
     activeHouseholdId: primaryId,
     testEnvironment: false,
@@ -135,19 +95,15 @@ export function loadMultiHouseholdStore(): MultiHouseholdStore {
       },
     },
   });
-  saveMultiHouseholdStore(migratedStore);
-  return migratedStore;
+  saveMultiHouseholdStore(seededStore);
+  return seededStore;
 }
 
 export function saveMultiHouseholdStore(store: MultiHouseholdStore): void {
-  try {
-    localStorage.setItem(MULTI_HOUSEHOLD_STORAGE_KEY, JSON.stringify(store));
-    const activeWorkspace = store.households[store.activeHouseholdId];
-    if (activeWorkspace?.state) {
-      saveHubState(activeWorkspace.state);
-    }
-  } catch {
-    // Ignore storage quota errors gracefully
+  inMemoryMultiStoreCache = store;
+  const activeWorkspace = store.households[store.activeHouseholdId];
+  if (activeWorkspace?.state) {
+    saveHubState(activeWorkspace.state);
   }
 }
 
