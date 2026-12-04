@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
   BarChart3,
+  Bell,
+  BellRing,
   Calendar as CalendarIcon,
   CalendarPlus,
   CheckCheck,
@@ -8,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Edit3,
   Eye,
   Lock,
   Minus,
@@ -15,6 +18,7 @@ import {
   Plus,
   Receipt,
   RefreshCw,
+  Tags,
   Target,
   Trash2,
   TrendingDown,
@@ -28,8 +32,11 @@ import {
   BillCategory,
   BillEntry,
   CurrencyCode,
+  CustomBillCategory,
   ExpenseEntry,
   FamilyMember,
+  LedgerAccount,
+  LedgerTransaction,
   ProofAttachment,
   RecurrenceFrequency,
   RecurringBillRule,
@@ -37,7 +44,9 @@ import {
 import { ExportFormat, exportTableData } from '../utils/exportReport';
 import {
   formatMoney,
+  getBillCategoryEmoji,
   readFileAsProofAttachment,
+  resolveBillResponsibleMember,
   suggestBillCategory,
 } from '../utils/storage';
 import { ExportFormatButton } from './ExportFormatButton';
@@ -47,6 +56,8 @@ interface BillsUtilitiesViewProps {
   bills: BillEntry[];
   expenses: ExpenseEntry[];
   recurringRules: RecurringBillRule[];
+  customCategories?: CustomBillCategory[];
+  ledgerAccounts?: LedgerAccount[];
   familyMembers: FamilyMember[];
   activeMember?: FamilyMember;
   currency: CurrencyCode;
@@ -56,6 +67,8 @@ interface BillsUtilitiesViewProps {
   onUpdateSpendingCap: (cap: number) => void;
   onAddBill: (input: Omit<BillEntry, 'id' | 'createdAt'>) => void;
   onUpdateBill: (id: string, patch: Partial<BillEntry>) => void;
+  onBulkMarkBillsPaid?: (ids: string[], paidDate: string) => void;
+  onRecordLedgerExpense?: (input: Omit<LedgerTransaction, 'id'>) => void;
   onCloseOutBill: (billId: string) => void;
   onAttachBillProof: (billId: string, proof: ProofAttachment) => void;
   onRemoveBillProof: (billId: string, proofId: string) => void;
@@ -65,22 +78,22 @@ interface BillsUtilitiesViewProps {
   onToggleRecurringAuto?: (id: string) => void;
   onDeleteRecurringRule?: (id: string) => void;
   onForceTriggerCycles?: (ruleId?: string) => string;
+  onAddCustomCategory?: (name: string, emoji?: string) => void;
+  onRenameCustomCategory?: (oldName: string, newName: string, emoji?: string) => void;
+  onDeleteCustomCategory?: (name: string) => void;
 }
 
 type WorkspaceTab = 'ledger' | 'calendar' | 'variance' | 'breakdown';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-const BILL_CATEGORY_EMOJI: Record<BillCategory, string> = {
-  'Electricity(UEDCL)': '⚡',
-  'Water(NWSC)': '💧',
-  Rent: '🏠',
-  'Garbage Collection': '🗑️',
-  'Home Internet': '📶',
-  'Television Subscription': '📺',
-  Security: '🛡️',
-  'School fees': '🎓',
-};
+const CATEGORY_EMOJI_CHOICES = ['🏷️', '🌐', '🛡️', '🎓', '🩺', '🚗', '🏦', '💡', '📱', '🐾'];
+const QUICK_CATEGORY_SUGGESTIONS: { name: string; emoji: string }[] = [
+  { name: 'Internet', emoji: '🌐' },
+  { name: 'Insurance', emoji: '🛡️' },
+  { name: 'Education', emoji: '🎓' },
+  { name: 'Healthcare', emoji: '🩺' },
+  { name: 'Transport & Fuel', emoji: '🚗' },
+];
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -90,6 +103,8 @@ export function BillsUtilitiesView({
   bills,
   expenses,
   recurringRules,
+  customCategories = [],
+  ledgerAccounts = [],
   familyMembers,
   activeMember,
   currency,
@@ -99,6 +114,8 @@ export function BillsUtilitiesView({
   onUpdateSpendingCap,
   onAddBill,
   onUpdateBill,
+  onBulkMarkBillsPaid,
+  onRecordLedgerExpense,
   onCloseOutBill,
   onAttachBillProof,
   onRemoveBillProof,
@@ -108,6 +125,9 @@ export function BillsUtilitiesView({
   onToggleRecurringAuto,
   onDeleteRecurringRule,
   onForceTriggerCycles,
+  onAddCustomCategory,
+  onRenameCustomCategory,
+  onDeleteCustomCategory,
 }: BillsUtilitiesViewProps) {
   const now = new Date();
   const todayStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
@@ -122,7 +142,17 @@ export function BillsUtilitiesView({
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [isAddBillModalOpen, setIsAddBillModalOpen] = useState(false);
   const [isRulesModalOpen, setIsRulesModalOpen] = useState(false);
+  const [isCategoriesModalOpen, setIsCategoriesModalOpen] = useState(false);
   const [rulesNotice, setRulesNotice] = useState<string | null>(null);
+
+  // Custom category manager modal state
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatEmoji, setNewCatEmoji] = useState('🏷️');
+  const [catError, setCatError] = useState<string | null>(null);
+  const [catSuccess, setCatSuccess] = useState<string | null>(null);
+  const [editingCatOldName, setEditingCatOldName] = useState<string | null>(null);
+  const [editingCatDraftName, setEditingCatDraftName] = useState('');
+  const [editingCatDraftEmoji, setEditingCatDraftEmoji] = useState('🏷️');
 
   // Selected bill for payment editor + Proof Viewer Modal
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
@@ -137,6 +167,26 @@ export function BillsUtilitiesView({
     [familyMembers]
   );
 
+  const allCategories = useMemo<BillCategory[]>(() => {
+    const seen = new Set<string>();
+    const list: BillCategory[] = [];
+    const pushUnique = (cat: string) => {
+      const clean = cat.trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    BILL_CATEGORIES.forEach((cat) => pushUnique(cat));
+    customCategories.forEach((cat) => pushUnique(cat.name));
+    bills.forEach((b) => pushUnique(b.category));
+    recurringRules.forEach((r) => pushUnique(r.category));
+    return list;
+  }, [customCategories, bills, recurringRules]);
+
+  const getEmoji = (category: string) => getBillCategoryEmoji(category, customCategories);
+
   // Schedule Bill / Recurring Rule form
   const [entryMode, setEntryMode] = useState<'one-time' | 'recurring'>('one-time');
   const [formCategory, setFormCategory] = useState<BillCategory>('Electricity(UEDCL)');
@@ -148,24 +198,32 @@ export function BillsUtilitiesView({
   const [formDueDay, setFormDueDay] = useState(String(now.getDate()));
   const [formProvider, setFormProvider] = useState('');
   const [formNotes, setFormNotes] = useState('');
+  const [formRemindMe, setFormRemindMe] = useState(true);
   const [formRequestedBy, setFormRequestedBy] = useState(
     (activeMember && activeMember.role !== 'System Administrator'
       ? activeMember.name
       : requestorOptions[0]?.name) ?? 'Head of Household'
   );
+  const [formResponsibleId, setFormResponsibleId] = useState(
+    (activeMember && activeMember.role !== 'System Administrator'
+      ? activeMember.id
+      : requestorOptions[0]?.id) ?? ''
+  );
   const [formFeedback, setFormFeedback] = useState<string | null>(null);
 
   useEffect(() => {
-    if (activeMember?.name && activeMember.role !== 'System Administrator') {
+    if (activeMember && activeMember.role !== 'System Administrator') {
       setFormRequestedBy(activeMember.name);
-    } else if (requestorOptions[0]?.name) {
+      setFormResponsibleId(activeMember.id);
+    } else if (requestorOptions[0]) {
       setFormRequestedBy((prev) => prev || requestorOptions[0].name);
+      setFormResponsibleId((prev) => prev || requestorOptions[0].id);
     }
-  }, [activeMember?.id, activeMember?.name, activeMember?.role, requestorOptions]);
+  }, [activeMember, requestorOptions]);
 
   const categorySuggestion = useMemo(
-    () => suggestBillCategory(formTitle, recurringRules, bills),
-    [formTitle, recurringRules, bills]
+    () => suggestBillCategory(formTitle, recurringRules, bills, customCategories),
+    [formTitle, recurringRules, bills, customCategories]
   );
 
   useEffect(() => {
@@ -239,7 +297,13 @@ export function BillsUtilitiesView({
     e.preventDefault();
     const numericAmount = Math.max(0, Number(formAmount) || 0);
     const resolvedTitle = formTitle.trim() || `${formCategory} Bill`;
-    const requester = formRequestedBy.trim() || activeMember?.name || 'Head of Household';
+    const matchedResponsible =
+      requestorOptions.find((m) => m.id === formResponsibleId) ??
+      requestorOptions.find(
+        (m) => m.name.trim().toLowerCase() === formRequestedBy.trim().toLowerCase()
+      );
+    const requester =
+      matchedResponsible?.name ?? (formRequestedBy.trim() || activeMember?.name || 'Head of Household');
 
     if (entryMode === 'one-time') {
       onAddBill({
@@ -250,9 +314,15 @@ export function BillsUtilitiesView({
         amountPaid: 0,
         status: 'Pending',
         requestedBy: requester,
+        responsibleMemberId: matchedResponsible?.id,
+        remindMe: formRemindMe,
         notes: formNotes.trim() || undefined,
       });
-      setFormFeedback(`Scheduled "${resolvedTitle}" for ${formDueDate}.`);
+      setFormFeedback(
+        formRemindMe
+          ? `Scheduled "${resolvedTitle}" for ${formDueDate} — ${requester} will get a 3-day push reminder.`
+          : `Scheduled "${resolvedTitle}" for ${formDueDate}.`
+      );
     } else {
       const safeDay = Math.min(31, Math.max(1, Number(formDueDay) || 1));
       onAddRecurringRule({
@@ -264,6 +334,8 @@ export function BillsUtilitiesView({
         autoGenerate: true,
         providerAccount: formProvider.trim() || undefined,
         requestedBy: requester,
+        responsibleMemberId: matchedResponsible?.id,
+        remindMe: formRemindMe,
       });
       setFormFeedback(`Added recurring rule "${resolvedTitle}" (${formFrequency}).`);
     }
@@ -274,7 +346,84 @@ export function BillsUtilitiesView({
     setFormNotes('');
     setCategoryManuallySet(false);
     setIsAddBillModalOpen(false);
-    setTimeout(() => setFormFeedback(null), 3500);
+    setTimeout(() => setFormFeedback(null), 4000);
+  };
+
+  const handleToggleBillRemindMe = (bill: BillEntry) => {
+    const nextRemindMe = !bill.remindMe;
+    const responsible =
+      resolveBillResponsibleMember(bill, familyMembers) ??
+      (activeMember && !isSystemAdminMember(activeMember) ? activeMember : undefined);
+    onUpdateBill(bill.id, {
+      remindMe: nextRemindMe,
+      responsibleMemberId: bill.responsibleMemberId ?? responsible?.id,
+      requestedBy: bill.requestedBy ?? responsible?.name,
+    });
+
+    if (nextRemindMe) {
+      const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
+      const dueMs = new Date(`${bill.dueDate}T00:00:00`).getTime();
+      const diffDays = Math.round((dueMs - todayMs) / (1000 * 60 * 60 * 24));
+      const targetName = responsible?.name ?? bill.requestedBy ?? 'the responsible person';
+      if (diffDays >= 0 && diffDays <= 3) {
+        setFormFeedback(
+          `Remind Me enabled — in-app push notification sent to ${targetName} for "${bill.title}".`
+        );
+      } else {
+        setFormFeedback(
+          `Remind Me enabled — ${targetName} will receive an in-app push notification 3 days before ${bill.dueDate}.`
+        );
+      }
+    } else {
+      setFormFeedback(`Reminder turned off for "${bill.title}".`);
+    }
+    setTimeout(() => setFormFeedback(null), 4000);
+  };
+
+  const handleCreateCustomCategory = (nameInput: string, emojiInput?: string) => {
+    const cleanName = nameInput.trim();
+    setCatError(null);
+    if (!cleanName) {
+      setCatError('Please enter a category name.');
+      return;
+    }
+    if (allCategories.some((c) => c.trim().toLowerCase() === cleanName.toLowerCase())) {
+      setCatError(`"${cleanName}" already exists.`);
+      return;
+    }
+    onAddCustomCategory?.(cleanName, emojiInput || getEmoji(cleanName));
+    setNewCatName('');
+    setNewCatEmoji('🏷️');
+    setCatSuccess(`Added category "${cleanName}".`);
+    setTimeout(() => setCatSuccess(null), 3000);
+  };
+
+  const handleSaveRenameCustomCategory = (oldName: string) => {
+    const cleanNew = editingCatDraftName.trim();
+    setCatError(null);
+    if (!cleanNew) {
+      setCatError('Category name cannot be empty.');
+      return;
+    }
+    const collision = allCategories.some(
+      (c) =>
+        c.trim().toLowerCase() === cleanNew.toLowerCase() &&
+        c.trim().toLowerCase() !== oldName.trim().toLowerCase()
+    );
+    if (collision) {
+      setCatError(`"${cleanNew}" already exists.`);
+      return;
+    }
+    onRenameCustomCategory?.(oldName, cleanNew, editingCatDraftEmoji);
+    if (categoryFilter.toLowerCase() === oldName.trim().toLowerCase()) {
+      setCategoryFilter(cleanNew);
+    }
+    if (formCategory.toLowerCase() === oldName.trim().toLowerCase()) {
+      setFormCategory(cleanNew);
+    }
+    setEditingCatOldName(null);
+    setCatSuccess(`Updated category to "${cleanNew}".`);
+    setTimeout(() => setCatSuccess(null), 3000);
   };
 
   // Filtered bills for selected month (Category + Global Search filters)
@@ -327,15 +476,28 @@ export function BillsUtilitiesView({
 
   const handleBulkMarkBillsPaid = () => {
     if (selectedBillIds.length === 0) return;
-    selectedBillIds.forEach((id) => {
+    const unpaidIds = selectedBillIds.filter((id) => {
       const target = bills.find((b) => b.id === id);
-      if (target && target.status !== 'Paid') {
-        onUpdateBill(id, {
-          amountPaid: target.amountDue,
-          status: 'Paid',
-        });
-      }
+      return Boolean(target && target.status !== 'Paid');
     });
+    if (unpaidIds.length === 0) {
+      setSelectedBillIds([]);
+      return;
+    }
+    if (onBulkMarkBillsPaid) {
+      onBulkMarkBillsPaid(unpaidIds, todayStr);
+    } else {
+      unpaidIds.forEach((id) => {
+        const target = bills.find((b) => b.id === id);
+        if (target) {
+          onUpdateBill(id, {
+            amountPaid: target.amountDue,
+            status: 'Paid',
+            paidDate: todayStr,
+          });
+        }
+      });
+    }
     setSelectedBillIds([]);
   };
 
@@ -383,10 +545,12 @@ export function BillsUtilitiesView({
     return cells;
   }, [calYear, calMonth]);
 
-  // Monthly Payment Summary across ALL 8 categories
+  // Monthly Payment Summary across ALL default & custom categories
   const monthlySummary = useMemo(() => {
-    const categoryRows = BILL_CATEGORIES.map((category) => {
-      const catBills = allMonthBills.filter((b) => b.category === category);
+    const categoryRows = allCategories.map((category) => {
+      const catBills = allMonthBills.filter(
+        (b) => b.category.trim().toLowerCase() === category.trim().toLowerCase()
+      );
       const due = catBills.reduce((s, b) => s + b.amountDue, 0);
       const paid = catBills.reduce((s, b) => s + b.amountPaid, 0);
       const remaining = Math.max(0, due - paid);
@@ -412,7 +576,7 @@ export function BillsUtilitiesView({
       totalRemaining,
       completionPct,
     };
-  }, [allMonthBills]);
+  }, [allMonthBills, allCategories]);
 
   // Previous Month Comparison across the last two months
   const previousMonthComparison = useMemo(() => {
@@ -621,7 +785,7 @@ export function BillsUtilitiesView({
           <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>{monthLabel}</span>
             <span aria-hidden="true">·</span>
-            <span>{BILL_CATEGORIES.length} utility categories</span>
+            <span>{allCategories.length} bill categories</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
               {allMonthBills.length} bill{allMonthBills.length === 1 ? '' : 's'}
@@ -680,15 +844,27 @@ export function BillsUtilitiesView({
               className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-200 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
             >
               <option value="All">All Categories</option>
-              {BILL_CATEGORIES.map((cat) => (
+              {allCategories.map((cat) => (
                 <option key={cat} value={cat}>
-                  {BILL_CATEGORY_EMOJI[cat]} {cat}
+                  {getEmoji(cat)} {cat}
                 </option>
               ))}
             </select>
           </div>
 
           <ExportFormatButton label="Month" onExport={handleExportMonthBills} />
+
+          <button
+            type="button"
+            onClick={() => {
+              setCatError(null);
+              setIsCategoriesModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+          >
+            <Tags className="h-3.5 w-3.5 text-teal-800 dark:text-teal-400" aria-hidden="true" />
+            <span>Categories ({allCategories.length})</span>
+          </button>
 
           <button
             type="button"
@@ -955,11 +1131,16 @@ export function BillsUtilitiesView({
         {selectedBill && (
           <BillPaymentEditor
             bill={selectedBill}
+            allCategories={allCategories}
+            getCategoryEmoji={getEmoji}
+            familyMembers={requestorOptions}
+            ledgerAccounts={ledgerAccounts}
             activeMember={activeMember}
             currency={currency}
             todayStr={todayStr}
             onClose={() => setSelectedBillId(null)}
             onUpdate={(patch) => onUpdateBill(selectedBill.id, patch)}
+            onRecordLedgerExpense={onRecordLedgerExpense}
             onCloseOut={() => onCloseOutBill(selectedBill.id)}
             onAttachProof={(file) => void handleUploadBillProof(selectedBill.id, file)}
             onRemoveProof={(proofId) => onRemoveBillProof(selectedBill.id, proofId)}
@@ -1137,11 +1318,24 @@ export function BillsUtilitiesView({
                                 {bill.dueDate}
                               </td>
                               <td className="py-3 px-4">
-                                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                                  {BILL_CATEGORY_EMOJI[bill.category]} {bill.title}
-                                </p>
+                                <div className="flex items-center gap-1.5">
+                                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                    {getEmoji(bill.category)} {bill.title}
+                                  </p>
+                                  {bill.remindMe && !isPaid && (
+                                    <span
+                                      title="3-day due reminder active"
+                                      className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
+                                    >
+                                      <BellRing className="h-2.5 w-2.5" aria-hidden="true" />
+                                      <span>3d</span>
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  {bill.category} · {requestorName}
+                                  {bill.category} ·{' '}
+                                  {resolveBillResponsibleMember(bill, familyMembers)?.name ??
+                                    requestorName}
                                 </p>
                               </td>
                               <td className="py-3 px-4 text-right font-mono tabular-nums text-xs font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
@@ -1243,15 +1437,46 @@ export function BillsUtilitiesView({
                                 )}
                               </td>
                               <td className="py-3 pl-4 pr-5 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setSelectedBillId((prev) => (prev === bill.id ? null : bill.id))
-                                  }
-                                  className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-900 dark:hover:bg-teal-700 hover:text-white hover:border-slate-900 dark:hover:border-teal-700 transition-colors"
-                                >
-                                  {selectedBillId === bill.id ? 'Close' : 'Manage'}
-                                </button>
+                                <div className="inline-flex items-center gap-1.5">
+                                  {!isPaid && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleBillRemindMe(bill)}
+                                      title={
+                                        bill.remindMe
+                                          ? `Reminder active: notifies ${
+                                              resolveBillResponsibleMember(bill, familyMembers)?.name ??
+                                              requestorName
+                                            } 3 days before ${bill.dueDate}. Click to turn off.`
+                                          : `Remind ${
+                                              resolveBillResponsibleMember(bill, familyMembers)?.name ??
+                                              requestorName
+                                            } via in-app notification 3 days before ${bill.dueDate}`
+                                      }
+                                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
+                                        bill.remindMe
+                                          ? 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60'
+                                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                                      }`}
+                                    >
+                                      {bill.remindMe ? (
+                                        <BellRing className="h-3 w-3" aria-hidden="true" />
+                                      ) : (
+                                        <Bell className="h-3 w-3" aria-hidden="true" />
+                                      )}
+                                      <span>{bill.remindMe ? 'Reminder On' : 'Remind Me'}</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedBillId((prev) => (prev === bill.id ? null : bill.id))
+                                    }
+                                    className="rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-900 dark:hover:bg-teal-700 hover:text-white hover:border-slate-900 dark:hover:border-teal-700 transition-colors"
+                                  >
+                                    {selectedBillId === bill.id ? 'Close' : 'Manage'}
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1341,7 +1566,7 @@ export function BillsUtilitiesView({
                               >
                                 <div className="flex items-center justify-between gap-1">
                                   <span className="truncate text-[11px] font-semibold">
-                                    {BILL_CATEGORY_EMOJI[bill.category]} {bill.category}
+                                    {getEmoji(bill.category)} {bill.category}
                                   </span>
                                   {isPaid ? (
                                     <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
@@ -1423,7 +1648,7 @@ export function BillsUtilitiesView({
                             >
                               <td className="py-3 pl-5 pr-4">
                                 <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                                  {BILL_CATEGORY_EMOJI[row.category]} {row.category}
+                                  {getEmoji(row.category)} {row.category}
                                 </p>
                                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                   {row.title}
@@ -1544,7 +1769,7 @@ export function BillsUtilitiesView({
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {BILL_CATEGORY_EMOJI[row.category]} {row.category}
+                        {getEmoji(row.category)} {row.category}
                       </span>
                       <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 shrink-0">
                         {formatMoney(row.due, currency)}
@@ -1650,9 +1875,21 @@ export function BillsUtilitiesView({
 
             <form onSubmit={handleSubmitEntry} className="mt-4 space-y-3.5">
               <div>
-                <label htmlFor="bill-category" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Category
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="bill-category" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Category
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatError(null);
+                      setIsCategoriesModalOpen(true);
+                    }}
+                    className="text-[11px] font-semibold text-teal-800 hover:underline dark:text-teal-400"
+                  >
+                    + Manage / Add Category
+                  </button>
+                </div>
                 <select
                   id="bill-category"
                   value={formCategory}
@@ -1662,9 +1899,9 @@ export function BillsUtilitiesView({
                   }}
                   className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
                 >
-                  {BILL_CATEGORIES.map((cat) => (
+                  {allCategories.map((cat) => (
                     <option key={cat} value={cat}>
-                      {BILL_CATEGORY_EMOJI[cat]} {cat}
+                      {getEmoji(cat)} {cat}
                     </option>
                   ))}
                 </select>
@@ -1779,17 +2016,28 @@ export function BillsUtilitiesView({
 
               <div>
                 <label htmlFor="bill-requested-by" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Requested By (Close-Out Owner)
+                  Person Responsible (Reminder &amp; Close-Out Owner)
                 </label>
                 <select
                   id="bill-requested-by"
-                  value={formRequestedBy}
-                  onChange={(e) => setFormRequestedBy(e.target.value)}
+                  value={formResponsibleId || formRequestedBy}
+                  onChange={(e) => {
+                    const selected = requestorOptions.find(
+                      (m) => m.id === e.target.value || m.name === e.target.value
+                    );
+                    if (selected) {
+                      setFormResponsibleId(selected.id);
+                      setFormRequestedBy(selected.name);
+                    } else {
+                      setFormResponsibleId('');
+                      setFormRequestedBy(e.target.value);
+                    }
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
                 >
                   {requestorOptions.length > 0 ? (
                     requestorOptions.map((m) => (
-                      <option key={m.id} value={m.name}>
+                      <option key={m.id} value={m.id}>
                         {m.name}
                         {m.accountLabel ? ` (${m.accountLabel})` : ''}
                       </option>
@@ -1799,6 +2047,28 @@ export function BillsUtilitiesView({
                   )}
                 </select>
               </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/30 p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={formRemindMe}
+                  onChange={(e) => setFormRemindMe(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-700 focus:ring-indigo-600 dark:border-slate-600 dark:bg-slate-900"
+                />
+                <div className="min-w-0">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <BellRing className="h-3.5 w-3.5 text-indigo-700 dark:text-indigo-400" aria-hidden="true" />
+                    <span>Remind Me (3 days before due date)</span>
+                  </span>
+                  <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                    Sends an in-app push notification to{' '}
+                    <strong className="text-slate-800 dark:text-slate-200">
+                      {formRequestedBy || 'the person responsible'}
+                    </strong>{' '}
+                    3 days before this bill is due.
+                  </p>
+                </div>
+              </label>
 
               <div>
                 <label htmlFor="bill-notes" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -1930,7 +2200,7 @@ export function BillsUtilitiesView({
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {BILL_CATEGORY_EMOJI[rule.category]} {rule.title}
+                        {getEmoji(rule.category)} {rule.title}
                       </p>
                       <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                         {formatMoney(rule.amount, currency)} · {rule.frequency} · Day {rule.dueDay}
@@ -1970,6 +2240,272 @@ export function BillsUtilitiesView({
         </div>
       )}
 
+      {/* POPUP MODAL: CREATE & MANAGE CUSTOM BILL CATEGORIES */}
+      {isCategoriesModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bill-categories-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-2xl">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3.5">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-900 dark:bg-teal-700 text-white shrink-0">
+                  <Tags className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2
+                    id="bill-categories-modal-title"
+                    className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100"
+                  >
+                    Manage Bill Categories
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Add custom categories like Internet, Insurance, or Education alongside defaults
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCategoriesModalOpen(false);
+                  setEditingCatOldName(null);
+                  setCatError(null);
+                }}
+                aria-label="Close Bill Categories modal"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {catError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-lg border border-red-200 dark:border-red-800/70 bg-red-50 dark:bg-red-950/50 px-3 py-2 text-xs font-medium text-red-800 dark:text-red-300"
+              >
+                {catError}
+              </div>
+            )}
+
+            {catSuccess && (
+              <div
+                role="status"
+                className="mt-3 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/80 dark:bg-emerald-950/40 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-300"
+              >
+                {catSuccess}
+              </div>
+            )}
+
+            {/* Create Custom Category Form */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleCreateCustomCategory(newCatName, newCatEmoji);
+              }}
+              className="mt-4 space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5"
+            >
+              <label
+                htmlFor="new-bill-category-name"
+                className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+              >
+                Create New Category
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="new-bill-category-name"
+                  type="text"
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder="e.g. Internet, Insurance, Education"
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 rounded-lg bg-teal-900 dark:bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:hover:bg-teal-600 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Add</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">Icon:</span>
+                {CATEGORY_EMOJI_CHOICES.map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => setNewCatEmoji(em)}
+                    className={`rounded-md px-2 py-1 text-xs transition-colors ${
+                      newCatEmoji === em
+                        ? 'bg-teal-900 text-white dark:bg-teal-600'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            </form>
+
+            {/* Quick Add Suggestions */}
+            {QUICK_CATEGORY_SUGGESTIONS.some(
+              (s) => !allCategories.some((c) => c.toLowerCase() === s.name.toLowerCase())
+            ) && (
+              <div className="mt-3.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1.5">
+                  Quick Add Popular Categories
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_CATEGORY_SUGGESTIONS.filter(
+                    (s) => !allCategories.some((c) => c.toLowerCase() === s.name.toLowerCase())
+                  ).map((suggestion) => (
+                    <button
+                      key={suggestion.name}
+                      type="button"
+                      onClick={() =>
+                        handleCreateCustomCategory(suggestion.name, suggestion.emoji)
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-teal-200 dark:border-teal-800/70 bg-teal-50/70 dark:bg-teal-950/40 px-2.5 py-1 text-xs font-medium text-teal-900 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/60 transition-colors"
+                    >
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                      <span>
+                        {suggestion.emoji} {suggestion.name}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Custom Categories List */}
+            <div className="mt-4">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-2">
+                Custom Categories ({customCategories.length})
+              </p>
+              {customCategories.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 px-4 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No custom categories added yet. Create one above.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {customCategories.map((cat) => {
+                    const usageCount = bills.filter(
+                      (b) => b.category.trim().toLowerCase() === cat.name.trim().toLowerCase()
+                    ).length;
+                    const isEditing =
+                      editingCatOldName?.toLowerCase() === cat.name.trim().toLowerCase();
+
+                    return (
+                      <div
+                        key={cat.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5"
+                      >
+                        {isEditing ? (
+                          <div className="flex w-full flex-wrap items-center gap-2">
+                            <select
+                              aria-label="Category emoji"
+                              value={editingCatDraftEmoji}
+                              onChange={(e) => setEditingCatDraftEmoji(e.target.value)}
+                              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-xs"
+                            >
+                              {CATEGORY_EMOJI_CHOICES.map((em) => (
+                                <option key={em} value={em}>
+                                  {em}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="text"
+                              value={editingCatDraftName}
+                              onChange={(e) => setEditingCatDraftName(e.target.value)}
+                              className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs text-slate-900 dark:text-slate-100"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveRenameCustomCategory(cat.name)}
+                              className="rounded-lg bg-teal-900 dark:bg-teal-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-teal-800"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingCatOldName(null)}
+                              className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {getEmoji(cat.name)} {cat.name}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {usageCount} bill{usageCount === 1 ? '' : 's'}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCatOldName(cat.name);
+                                  setEditingCatDraftName(cat.name);
+                                  setEditingCatDraftEmoji(cat.emoji || getEmoji(cat.name));
+                                }}
+                                aria-label={`Rename ${cat.name}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDeleteCustomCategory?.(cat.name);
+                                  if (categoryFilter.toLowerCase() === cat.name.toLowerCase()) {
+                                    setCategoryFilter('All');
+                                  }
+                                  if (formCategory.toLowerCase() === cat.name.toLowerCase()) {
+                                    setFormCategory(BILL_CATEGORIES[0]);
+                                  }
+                                }}
+                                aria-label={`Delete ${cat.name}`}
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/60 hover:text-red-700 dark:hover:text-red-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Default Categories Reference */}
+            <div className="mt-4 border-t border-slate-100 dark:border-slate-800 pt-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-2">
+                Default Categories ({BILL_CATEGORIES.length})
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {BILL_CATEGORIES.map((cat) => (
+                  <span
+                    key={cat}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    {getEmoji(cat)} {cat}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ProofViewerModal
         proof={viewingProof?.proof ?? null}
         subjectLabel={viewingProof?.label}
@@ -1981,11 +2517,16 @@ export function BillsUtilitiesView({
 
 interface BillPaymentEditorProps {
   bill: BillEntry;
+  allCategories: BillCategory[];
+  getCategoryEmoji: (category: string) => string;
+  familyMembers: FamilyMember[];
+  ledgerAccounts?: LedgerAccount[];
   activeMember?: FamilyMember;
   currency: CurrencyCode;
   todayStr: string;
   onClose: () => void;
   onUpdate: (patch: Partial<BillEntry>) => void;
+  onRecordLedgerExpense?: (input: Omit<LedgerTransaction, 'id'>) => void;
   onCloseOut: () => void;
   onAttachProof: (file?: File) => void;
   onRemoveProof: (proofId: string) => void;
@@ -1995,11 +2536,16 @@ interface BillPaymentEditorProps {
 
 function BillPaymentEditor({
   bill,
+  allCategories,
+  getCategoryEmoji,
+  familyMembers,
+  ledgerAccounts = [],
   activeMember,
   currency,
   todayStr,
   onClose,
   onUpdate,
+  onRecordLedgerExpense,
   onCloseOut,
   onAttachProof,
   onRemoveProof,
@@ -2010,15 +2556,21 @@ function BillPaymentEditor({
     String(bill.status === 'Paid' ? bill.amountPaid : bill.amountDue)
   );
   const [refInput, setRefInput] = useState(bill.reference ?? '');
+  const [selectedLedgerId, setSelectedLedgerId] = useState('');
+  const [ledgerSyncNotice, setLedgerSyncNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setPaidInput(String(bill.status === 'Paid' ? bill.amountPaid : bill.amountDue));
     setRefInput(bill.reference ?? '');
+    setSelectedLedgerId('');
+    setLedgerSyncNotice(null);
   }, [bill.id, bill.status, bill.amountPaid, bill.amountDue, bill.reference]);
 
-  const requestorName = bill.requestedBy ?? 'Head of Household';
+  const responsibleMember = resolveBillResponsibleMember(bill, familyMembers);
+  const requestorName = responsibleMember?.name ?? bill.requestedBy ?? 'Head of Household';
   const isRequestor =
-    (activeMember?.name ?? '').trim().toLowerCase() === requestorName.trim().toLowerCase();
+    (activeMember?.name ?? '').trim().toLowerCase() ===
+    (bill.requestedBy ?? requestorName).trim().toLowerCase();
   const proofs = bill.proofs ?? [];
   const hasProof = proofs.length > 0;
 
@@ -2035,6 +2587,28 @@ function BillPaymentEditor({
       paidDate: todayStr,
       reference: refInput.trim() || undefined,
     });
+    if (selectedLedgerId && onRecordLedgerExpense && paidAmount > 0) {
+      const incremental = Math.max(0, paidAmount - bill.amountPaid);
+      const txAmount = incremental > 0 ? incremental : bill.status !== 'Paid' ? paidAmount : 0;
+      if (txAmount > 0) {
+        onRecordLedgerExpense({
+          accountId: selectedLedgerId,
+          date: todayStr,
+          type: 'Expense',
+          category: bill.category,
+          description: `Bill Payment: ${bill.title}`,
+          amount: txAmount,
+          reference: refInput.trim() || undefined,
+        });
+        const accName =
+          ledgerAccounts.find((a) => a.id === selectedLedgerId)?.name ?? 'Ledger Account';
+        setLedgerSyncNotice(
+          `Logged ${formatMoney(txAmount, currency)} debit to ${accName}.`
+        );
+        setSelectedLedgerId('');
+        window.setTimeout(() => setLedgerSyncNotice(null), 4000);
+      }
+    }
   };
 
   const handleMarkUnpaid = () => {
@@ -2050,7 +2624,7 @@ function BillPaymentEditor({
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {BILL_CATEGORY_EMOJI[bill.category]} {bill.category} · Due {bill.dueDate} · Requested by{' '}
+            {getCategoryEmoji(bill.category)} {bill.category} · Due {bill.dueDate} · Responsible:{' '}
             <strong className="text-slate-700 dark:text-slate-200">{requestorName}</strong> · Amount Due:{' '}
             <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
               {formatMoney(bill.amountDue, currency)}
@@ -2157,6 +2731,109 @@ function BillPaymentEditor({
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+      </div>
+
+      {/* Category, Person Responsible & 3-Day Remind Me Settings */}
+      <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-200/80 dark:border-slate-700/80">
+        <div className="flex items-center gap-1.5">
+          <label htmlFor="edit-bill-category" className="text-xs font-medium text-slate-600 dark:text-slate-300">
+            Category:
+          </label>
+          <select
+            id="edit-bill-category"
+            value={bill.category}
+            onChange={(e) => onUpdate({ category: e.target.value })}
+            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
+          >
+            {allCategories.map((cat) => (
+              <option key={cat} value={cat}>
+                {getCategoryEmoji(cat)} {cat}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <label htmlFor="edit-bill-responsible" className="text-xs font-medium text-slate-600 dark:text-slate-300">
+            Person Responsible:
+          </label>
+          <select
+            id="edit-bill-responsible"
+            value={responsibleMember?.id ?? ''}
+            onChange={(e) => {
+              const member = familyMembers.find((m) => m.id === e.target.value);
+              if (member) {
+                onUpdate({
+                  responsibleMemberId: member.id,
+                  requestedBy: member.name,
+                });
+              }
+            }}
+            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
+          >
+            {familyMembers.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {bill.status !== 'Paid' && (
+          <button
+            type="button"
+            onClick={() =>
+              onUpdate({
+                remindMe: !bill.remindMe,
+                responsibleMemberId: bill.responsibleMemberId ?? responsibleMember?.id,
+                requestedBy: bill.requestedBy ?? responsibleMember?.name,
+              })
+            }
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+              bill.remindMe
+                ? 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+            }`}
+          >
+            {bill.remindMe ? (
+              <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {bill.remindMe
+                ? `Remind Me ON (3d before due -> ${requestorName})`
+                : 'Remind Me (3 days before due date)'}
+            </span>
+          </button>
+        )}
+
+        {onRecordLedgerExpense && ledgerAccounts.length > 0 && (
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="edit-bill-ledger" className="text-xs font-medium text-slate-600 dark:text-slate-300">
+              Log Debit to Ledger:
+            </label>
+            <select
+              id="edit-bill-ledger"
+              value={selectedLedgerId}
+              onChange={(e) => setSelectedLedgerId(e.target.value)}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
+            >
+              <option value="">Don&apos;t log to ledger</option>
+              {ledgerAccounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.name} {acc.accountNumber ? `(#${acc.accountNumber})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {ledgerSyncNotice && (
+          <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+            {ledgerSyncNotice}
+          </span>
+        )}
       </div>
 
       {/* Proof of Payment Attachments Bar */}

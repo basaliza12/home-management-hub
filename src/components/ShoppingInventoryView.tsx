@@ -26,7 +26,7 @@ import {
 } from '../types/hub';
 import { ExportFormat, exportTableData } from '../utils/exportReport';
 import { forecastAllInventoryItems, InventoryForecast } from '../utils/inventoryForecasting';
-import { formatMoney } from '../utils/storage';
+import { formatMoney, toLocalDateKey } from '../utils/storage';
 import { AddInventoryModal } from './AddInventoryModal';
 import { ExportFormatButton } from './ExportFormatButton';
 
@@ -239,7 +239,7 @@ export function ShoppingInventoryView({
 
   const handleExportForecasts = (format: ExportFormat) => {
     exportTableData(format, {
-      filenameBase: `home-hub-inventory-forecast-${new Date().toISOString().slice(0, 10)}`,
+      filenameBase: `home-hub-inventory-forecast-${toLocalDateKey()}`,
       title: 'Household Inventory Restock Forecast',
       subtitle: `${forecasts.length} items analyzed`,
       headers: [

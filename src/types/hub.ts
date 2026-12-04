@@ -54,7 +54,7 @@ export interface HouseholdRequest {
   updatedAt: string;
 }
 
-export type BillCategory =
+export type CoreBillCategory =
   | 'Electricity(UEDCL)'
   | 'Water(NWSC)'
   | 'Rent'
@@ -63,6 +63,15 @@ export type BillCategory =
   | 'Television Subscription'
   | 'Security'
   | 'School fees';
+
+export type BillCategory = CoreBillCategory | (string & {});
+
+export interface CustomBillCategory {
+  id: string;
+  name: string;
+  emoji?: string;
+  createdAt?: string;
+}
 
 export type RecurrenceFrequency =
   | 'Monthly'
@@ -162,6 +171,8 @@ export interface RecurringBillRule {
   autoGenerate: boolean;
   providerAccount?: string;
   requestedBy?: string;
+  responsibleMemberId?: string;
+  remindMe?: boolean;
   lastGeneratedCycle?: string;
   createdAt: string;
 }
@@ -178,6 +189,8 @@ export interface BillEntry {
   reference?: string;
   notes?: string;
   requestedBy?: string;
+  responsibleMemberId?: string;
+  remindMe?: boolean;
   closedOut?: boolean;
   closedBy?: string;
   closedAt?: string;
@@ -480,6 +493,7 @@ export interface HubState {
   notifications: MemberNotification[];
   requests: HouseholdRequest[];
   customRequestItems?: Partial<Record<HouseholdCategory, string[]>>;
+  customBillCategories?: CustomBillCategory[];
   prayerRequests?: PrayerRequest[];
   recurringRules: RecurringBillRule[];
   bills: BillEntry[];

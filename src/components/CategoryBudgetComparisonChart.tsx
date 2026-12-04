@@ -27,6 +27,7 @@ interface CategoryBudgetComparisonChartProps {
   categoryBudgets: CategoryBudget[];
   currency: CurrencyCode;
   colorMode: ColorMode;
+  categoryAlertThresholds?: Record<string, number>;
 }
 
 interface ComparisonRow {
@@ -36,7 +37,8 @@ interface ComparisonRow {
   actual: number;
   rawPct: number;
   remaining: number;
-  exceeds80Pct: boolean;
+  thresholdPct: number;
+  exceedsThreshold: boolean;
   overBudget: boolean;
   status: 'ok' | 'warning' | 'over';
 }
@@ -56,6 +58,7 @@ export function CategoryBudgetComparisonChart({
   categoryBudgets,
   currency,
   colorMode,
+  categoryAlertThresholds,
 }: CategoryBudgetComparisonChartProps) {
   const now = new Date();
   const currentMonthKey = toMonthKey(now);
@@ -63,26 +66,30 @@ export function CategoryBudgetComparisonChart({
   const isDark = colorMode === 'dark';
 
   const rows: ComparisonRow[] = useMemo(() => {
-    return computeCategoryBudgetEvaluations(bills, expenses, categoryBudgets, currentMonthKey).map(
-      (ev) => ({
-        category: ev.category,
-        shortCategory:
-          ev.category === 'Bills & Utilities' ? 'Bills & Util.' : ev.category,
-        budgeted: ev.monthlyLimit,
-        actual: ev.actual,
-        rawPct: ev.rawPct,
-        remaining: ev.remaining,
-        exceeds80Pct: ev.exceeds80Pct,
-        overBudget: ev.overBudget,
-        status: ev.status,
-      })
-    );
-  }, [bills, expenses, categoryBudgets, currentMonthKey]);
+    return computeCategoryBudgetEvaluations(
+      bills,
+      expenses,
+      categoryBudgets,
+      currentMonthKey,
+      categoryAlertThresholds
+    ).map((ev) => ({
+      category: ev.category,
+      shortCategory: ev.category === 'Bills & Utilities' ? 'Bills & Util.' : ev.category,
+      budgeted: ev.monthlyLimit,
+      actual: ev.actual,
+      rawPct: ev.rawPct,
+      remaining: ev.remaining,
+      thresholdPct: ev.thresholdPct,
+      exceedsThreshold: ev.exceedsThreshold,
+      overBudget: ev.overBudget,
+      status: ev.status,
+    }));
+  }, [bills, expenses, categoryBudgets, currentMonthKey, categoryAlertThresholds]);
 
   const summary = useMemo(() => {
     const totalBudgeted = rows.reduce((s, r) => s + r.budgeted, 0);
     const totalActual = rows.reduce((s, r) => s + r.actual, 0);
-    const flaggedCount = rows.filter((r) => r.exceeds80Pct).length;
+    const flaggedCount = rows.filter((r) => r.exceedsThreshold || r.overBudget).length;
     const utilizationPct =
       totalBudgeted > 0 ? Math.round((totalActual / totalBudgeted) * 100) : 0;
     return { totalBudgeted, totalActual, flaggedCount, utilizationPct };
@@ -104,7 +111,7 @@ export function CategoryBudgetComparisonChart({
           </div>
           <div>
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {monthLabel} · Category Budget Variance &amp; &gt;80% Alert Thresholds
+              {monthLabel} · Category Budget Variance &amp; Alert Thresholds
             </p>
             <h2 className="font-display mt-0.5 text-base font-semibold text-slate-900 dark:text-slate-100">
               📊 Actual vs. Budgeted Spending by Category
@@ -117,14 +124,14 @@ export function CategoryBudgetComparisonChart({
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 whitespace-nowrap">
               <AlertTriangle className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
               <span>
-                {summary.flaggedCount} {summary.flaggedCount === 1 ? 'category' : 'categories'} &gt;80%
-                budget
+                {summary.flaggedCount} {summary.flaggedCount === 1 ? 'category' : 'categories'} at or
+                above threshold
               </span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 whitespace-nowrap">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-              <span>All categories ≤80%</span>
+              <span>All categories within limits</span>
             </span>
           )}
         </div>
@@ -184,11 +191,11 @@ export function CategoryBudgetComparisonChart({
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-xs bg-teal-700 dark:bg-teal-500" aria-hidden="true" />
-          <span>Actual (≤80% Healthy)</span>
+          <span>Actual (Healthy)</span>
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-xs bg-amber-500" aria-hidden="true" />
-          <span>Actual (&gt;80% Alert)</span>
+          <span>Actual (Alert Threshold)</span>
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-xs bg-red-600 dark:bg-red-500" aria-hidden="true" />
@@ -251,7 +258,7 @@ export function CategoryBudgetComparisonChart({
                               : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
                           }`}
                         >
-                          {row.rawPct}% used
+                          {row.rawPct}% · alert {row.thresholdPct}%
                         </span>
                       </div>
                       <div className="mt-2 space-y-1 text-xs">

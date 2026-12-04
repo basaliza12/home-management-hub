@@ -15,7 +15,7 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   DEFAULT_HOUSEHOLD_RECIPES,
   isMumMember,
@@ -142,6 +142,13 @@ export function MealPlannerView({
   const [formDate, setFormDate] = useState(() => toIsoDate(new Date()));
   const [formSlot, setFormSlot] = useState<MealSlot>('Dinner');
   const [formCook, setFormCook] = useState(cookableMembers[0]?.name ?? 'Head of Household');
+
+  useEffect(() => {
+    if (cookableMembers.length === 0) return;
+    if (!cookableMembers.some((m) => m.name === formCook)) {
+      setFormCook(cookableMembers[0].name);
+    }
+  }, [cookableMembers, formCook]);
   const [selections, setSelections] = useState<Partial<Record<MealFoodCategory, string[]>>>({});
   const [formNotes, setFormNotes] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);

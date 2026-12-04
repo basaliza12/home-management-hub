@@ -14,24 +14,27 @@ import { ColorMode } from '../types/hub';
 import { ErrorDisplay } from './ErrorDisplay';
 
 interface PasswordResetViewProps {
-  householdName: string;
+  householdName?: string;
   initialEmail?: string;
   colorMode: ColorMode;
   onToggleColorMode: () => void;
   onBack: () => void;
   onSwitchToPinReset?: () => void;
   onNotifyAdmin?: (email: string) => void;
+  onPromptEmailAdmin?: () => void;
 }
 
 export function PasswordResetView({
-  householdName,
+  householdName = 'Basaliza Hub',
   initialEmail = '',
   colorMode,
   onToggleColorMode,
   onBack,
   onSwitchToPinReset,
   onNotifyAdmin,
+  onPromptEmailAdmin,
 }: PasswordResetViewProps) {
+  const resolvedHouseholdName = householdName?.trim() || 'Basaliza Hub';
   const [email, setEmail] = useState(initialEmail);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -45,6 +48,14 @@ export function PasswordResetView({
     const trimmedEmail = email.trim().toLowerCase();
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
       setErrorMsg('Please enter a valid registered email address.');
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      onNotifyAdmin?.(trimmedEmail);
+      setErrorMsg(
+        'You are currently offline. You can reset your PIN locally using household identity verification below, or email the Head of Household for assistance.'
+      );
       return;
     }
 
@@ -72,10 +83,10 @@ export function PasswordResetView({
           <div>
             <div className="flex items-center gap-3">
               <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-white/15 font-display text-sm font-bold text-white border border-white/20">
-                HM
+                BH
               </span>
               <div>
-                <p className="text-xs font-medium text-teal-100">🔐 Account Recovery</p>
+                <p className="text-xs font-medium text-teal-100">{resolvedHouseholdName}</p>
                 <h1 className="font-display text-xl font-bold tracking-tight text-white">
                   Password Recovery
                 </h1>
@@ -85,10 +96,10 @@ export function PasswordResetView({
             <div className="mt-8 space-y-4 text-xs leading-relaxed text-teal-100">
               <div className="rounded-xl border border-white/15 bg-teal-950/50 p-4">
                 <p className="font-display text-sm font-semibold text-white">
-                  Firebase Authentication Reset
+                  Account & PIN Recovery
                 </p>
                 <p className="mt-1.5 text-teal-100/90">
-                  Trigger a secure password reset email via Firebase Auth. Follow the link received in your mailbox to reset your master credentials.
+                  Trigger a password reset email when online, verify your household identity offline to reset your PIN, or email the Head of Household directly.
                 </p>
               </div>
 
@@ -99,14 +110,14 @@ export function PasswordResetView({
                 </li>
                 <li className="flex items-center gap-2">
                   <Lock className="h-4 w-4 text-teal-300 shrink-0" aria-hidden="true" />
-                  <span>Independent Account Recovery</span>
+                  <span>Offline PIN Recovery Supported</span>
                 </li>
               </ul>
             </div>
           </div>
 
           <p className="mt-8 border-t border-white/15 pt-4 text-[11px] text-teal-200/90">
-            Home Management Hub Security Protocol · Firebase Auth
+            {resolvedHouseholdName} Security Protocol
           </p>
         </section>
 
@@ -146,7 +157,7 @@ export function PasswordResetView({
                 Self-Service Recovery
               </p>
               <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                🔄 Firebase Password Reset
+                Password & PIN Reset
               </h2>
             </div>
           </div>
@@ -205,20 +216,30 @@ export function PasswordResetView({
             </button>
           </form>
 
-          <div className="mt-6 border-t border-slate-100 pt-4 flex flex-col items-center gap-2 text-center dark:border-slate-800">
+          <div className="mt-6 border-t border-slate-100 pt-4 flex flex-col items-center gap-2.5 text-center dark:border-slate-800">
+            {onPromptEmailAdmin && (
+              <button
+                type="button"
+                onClick={onPromptEmailAdmin}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 hover:underline dark:text-teal-300"
+              >
+                <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Email Household Admin (Head of Household)</span>
+              </button>
+            )}
             {onSwitchToPinReset && (
               <button
                 type="button"
                 onClick={onSwitchToPinReset}
                 className="text-xs font-semibold text-indigo-700 hover:underline dark:text-indigo-300"
               >
-                🔢 Or verify household identity to reset your PIN
+                Verify household identity to reset your PIN (works offline)
               </button>
             )}
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-900 hover:underline dark:text-teal-300"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:underline dark:text-slate-300"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Return to Sign In</span>

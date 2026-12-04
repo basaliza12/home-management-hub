@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { BillEntry, CurrencyCode, ExpenseEntry } from '../types/hub';
-import { downloadTextFile, escapeCsvCell, formatMoney } from './storage';
+import { downloadTextFile, escapeCsvCell, formatMoney, toLocalDateKey } from './storage';
 
 export type ExportFormat = 'csv' | 'pdf';
 
@@ -19,7 +19,15 @@ export interface FinancesReportConfig {
   currency: CurrencyCode;
   monthLabel: string;
   monthlySpendingCap: number;
-  budgetRows: Array<{ category: string; monthlyLimit: number; actual: number; rawPct: number; exceeds80Pct: boolean }>;
+  budgetRows: Array<{
+    category: string;
+    monthlyLimit: number;
+    actual: number;
+    rawPct: number;
+    exceeds80Pct: boolean;
+    exceedsThreshold?: boolean;
+    thresholdPct?: number;
+  }>;
   bills: BillEntry[];
   expenses: ExpenseEntry[];
 }
@@ -194,7 +202,7 @@ export function exportFinancesComprehensivePdf({
       sanitizePdfText(r.category),
       formatMoney(r.monthlyLimit, currency),
       formatMoney(r.actual, currency),
-      r.exceeds80Pct ? 'Exceeds 80%' : 'Normal',
+      (r.exceedsThreshold ?? r.exceeds80Pct) ? `Exceeds ${r.thresholdPct ?? 80}%` : 'Normal',
       `${r.rawPct}%`,
     ]),
     margin: { left: marginX, right: marginX },
@@ -275,7 +283,7 @@ export function exportFinancesComprehensivePdf({
     },
   });
 
-  doc.save(`home-hub-financial-report-${new Date().toISOString().slice(0, 10)}.pdf`);
+  doc.save(`home-hub-financial-report-${toLocalDateKey()}.pdf`);
 }
 
 export function exportTableData(format: ExportFormat, config: TableExportConfig): void {

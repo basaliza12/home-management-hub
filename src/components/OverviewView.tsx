@@ -2,6 +2,8 @@ import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  CalendarClock,
+  Check,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -36,7 +38,7 @@ import {
   PrayerRequest,
 } from '../types/hub';
 import { isSystemAdminMember } from '../utils/auth';
-import { formatMoney, toMonthKey } from '../utils/storage';
+import { addDaysToLocalDateKey, formatMoney, toMonthKey } from '../utils/storage';
 
 interface OverviewViewProps {
   householdName: string;
@@ -55,6 +57,7 @@ interface OverviewViewProps {
   }) => void;
   onTogglePrayedRequest?: (id: string) => void;
   onDeletePrayerRequest?: (id: string) => void;
+  onToggleTaskDone?: (taskId: string) => void;
   onOpenDailyReadings?: () => void;
   onOpenTab?: (tab: ActiveTab) => void;
 }
@@ -89,6 +92,7 @@ export function OverviewView({
   onAddPrayerRequest,
   onTogglePrayedRequest,
   onDeletePrayerRequest,
+  onToggleTaskDone,
   onOpenDailyReadings,
   onOpenTab,
 }: OverviewViewProps) {
@@ -257,6 +261,19 @@ export function OverviewView({
       urgentTasks,
     };
   }, [tasks, todayStr]);
+
+  const upcomingBillsSummary = useMemo(() => {
+    const sevenDaysOut = addDaysToLocalDateKey(todayStr, 7);
+    const dueSoon = bills
+      .filter((b) => b.status !== 'Paid' && Boolean(b.dueDate) && b.dueDate <= sevenDaysOut)
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    const overdueCount = dueSoon.filter((b) => b.dueDate < todayStr).length;
+    const totalRemaining = dueSoon.reduce(
+      (sum, b) => sum + Math.max(0, b.amountDue - b.amountPaid),
+      0
+    );
+    return { dueSoon, overdueCount, totalRemaining };
+  }, [bills, todayStr]);
 
   return (
     <div className="space-y-6">
@@ -572,13 +589,26 @@ export function OverviewView({
                         key={task.id}
                         className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
                       >
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {task.title}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                            {task.assignedTo} · {task.category} · {task.status}
-                          </p>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {onToggleTaskDone && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleTaskDone(task.id)}
+                              aria-label={`Mark "${task.title}" done`}
+                              title="Mark task done"
+                              className="flex h-5 w-5 items-center justify-center rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-400 hover:border-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:border-emerald-500 dark:hover:bg-emerald-950/60 dark:hover:text-emerald-300 transition-colors shrink-0"
+                            >
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {task.title}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {task.assignedTo} · {task.category} · {task.status}
+                            </p>
+                          </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           {isUrgentDue ? (
@@ -612,6 +642,101 @@ export function OverviewView({
           </div>
         </section>
       </div>
+
+      {/* Upcoming & Overdue Bills (Next 7 Days) */}
+      <section
+        aria-label="Upcoming and Overdue Bills"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 px-5 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-600 text-white shrink-0">
+              <CalendarClock className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <span className="font-mono tabular-nums">{upcomingBillsSummary.dueSoon.length}</span>{' '}
+                unpaid in next 7 days
+                {upcomingBillsSummary.overdueCount > 0 && (
+                  <>
+                    {' · '}
+                    <span className="font-semibold text-red-700 dark:text-red-400 font-mono tabular-nums">
+                      {upcomingBillsSummary.overdueCount} overdue
+                    </span>
+                  </>
+                )}
+                {upcomingBillsSummary.totalRemaining > 0 && (
+                  <>
+                    {' · Remaining: '}
+                    <span className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
+                      {formatMoney(upcomingBillsSummary.totalRemaining, resolvedCurrency)}
+                    </span>
+                  </>
+                )}
+              </p>
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                Upcoming &amp; Overdue Bills
+              </h2>
+            </div>
+          </div>
+
+          {onOpenTab && (
+            <button
+              type="button"
+              onClick={() => onOpenTab('bills')}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>Manage Bills</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <div className="p-5 sm:p-6">
+          {upcomingBillsSummary.dueSoon.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              All household bills due in the next 7 days are settled.
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {upcomingBillsSummary.dueSoon.slice(0, 5).map((bill) => {
+                const isOverdue = bill.dueDate < todayStr;
+                const isDueToday = bill.dueDate === todayStr;
+                const remaining = Math.max(0, bill.amountDue - bill.amountPaid);
+                return (
+                  <div
+                    key={bill.id}
+                    className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {bill.title}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {bill.category} · {bill.requestedBy ?? 'Head of Household'} ·{' '}
+                        <span
+                          className={`font-mono tabular-nums font-medium ${
+                            isOverdue
+                              ? 'text-red-700 dark:text-red-400'
+                              : isDueToday
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : ''
+                          }`}
+                        >
+                          {isOverdue ? `Overdue (${bill.dueDate})` : isDueToday ? 'Due Today' : `Due ${bill.dueDate}`}
+                        </span>
+                      </p>
+                    </div>
+                    <span className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
+                      {formatMoney(remaining > 0 ? remaining : bill.amountDue, resolvedCurrency)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* Unified Daily Spiritual Widget */}
       <section

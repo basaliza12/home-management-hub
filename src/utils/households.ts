@@ -17,9 +17,26 @@ import {
   isSystemAdminMember,
 } from './auth';
 import { createDefaultNotificationPrefs } from './notifications';
-import { loadHubState, normalizeHubState, PRIMARY_HOUSEHOLD_ID, saveHubState } from './storage';
+import {
+  DEFAULT_HOUSEHOLD_NAME,
+  loadHubState,
+  normalizeHubState,
+  PRIMARY_HOUSEHOLD_ID,
+  saveHubState,
+} from './storage';
 
+const OFFLINE_MULTI_STORE_KEY = 'basaliza_hub_multi_store_v2';
 let inMemoryMultiStoreCache: MultiHouseholdStore | null = null;
+
+export function hasCachedOfflineMultiStore(): boolean {
+  if (inMemoryMultiStoreCache) return true;
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return Boolean(window.localStorage.getItem(OFFLINE_MULTI_STORE_KEY));
+  } catch {
+    return false;
+  }
+}
 
 export function ensureSystemAdminInStore(store: MultiHouseholdStore): MultiHouseholdStore {
   const existingSysAdmin = findSystemAdminInStore(store.households);
@@ -67,9 +84,84 @@ export function ensureSystemAdminInStore(store: MultiHouseholdStore): MultiHouse
   };
 }
 
+function buildCompactStoreForStorage(store: MultiHouseholdStore): MultiHouseholdStore {
+  const households: Record<string, HouseholdWorkspace> = {};
+  for (const [hhId, ws] of Object.entries(store.households)) {
+    households[hhId] = {
+      ...ws,
+      state: {
+        ...ws.state,
+        familyMembers: ws.state.familyMembers.map((m) => ({
+          ...m,
+          photoUrl: m.photoUrl && m.photoUrl.length > 8000 ? undefined : m.photoUrl,
+        })),
+        socialPosts: ws.state.socialPosts?.map((p) => ({
+          ...p,
+          photoUrl: p.photoUrl && p.photoUrl.length > 8000 ? undefined : p.photoUrl,
+        })),
+        requests: ws.state.requests.map((req) => ({
+          ...req,
+          proofs: req.proofs?.map((pr) => ({
+            ...pr,
+            dataUrl: pr.dataUrl && pr.dataUrl.length > 8000 ? '' : pr.dataUrl,
+          })),
+        })),
+        bills: ws.state.bills.map((b) => ({
+          ...b,
+          proofs: b.proofs?.map((pr) => ({
+            ...pr,
+            dataUrl: pr.dataUrl && pr.dataUrl.length > 8000 ? '' : pr.dataUrl,
+          })),
+        })),
+      },
+    };
+  }
+  return { ...store, households };
+}
+
 export function loadMultiHouseholdStore(): MultiHouseholdStore {
   if (inMemoryMultiStoreCache) {
     return inMemoryMultiStoreCache;
+  }
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_MULTI_STORE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<MultiHouseholdStore>;
+        if (parsed && parsed.households && Object.keys(parsed.households).length > 0) {
+          const normalizedHouseholds: Record<string, HouseholdWorkspace> = {};
+          for (const [hhId, ws] of Object.entries(parsed.households)) {
+            if (!ws?.state) continue;
+            normalizedHouseholds[hhId] = {
+              householdId: ws.householdId || hhId,
+              state: normalizeHubState(ws.state, ws.householdId || hhId),
+              createdAt: ws.createdAt || new Date().toISOString(),
+              updatedAt: ws.updatedAt || new Date().toISOString(),
+            };
+          }
+          const hhKeys = Object.keys(normalizedHouseholds);
+          if (hhKeys.length > 0) {
+            const activeId =
+              parsed.activeHouseholdId && normalizedHouseholds[parsed.activeHouseholdId]
+                ? parsed.activeHouseholdId
+                : normalizedHouseholds[PRIMARY_HOUSEHOLD_ID]
+                ? PRIMARY_HOUSEHOLD_ID
+                : hhKeys[0];
+            const restored = ensureSystemAdminInStore({
+              version: 2,
+              activeHouseholdId: activeId,
+              testEnvironment: Boolean(parsed.testEnvironment),
+              households: normalizedHouseholds,
+            });
+            inMemoryMultiStoreCache = restored;
+            return restored;
+          }
+        }
+      }
+    } catch {
+      // Ignore invalid localStorage payload and fall back cleanly
+    }
   }
 
   const initialHubState = loadHubState();
@@ -80,6 +172,7 @@ export function loadMultiHouseholdStore(): MultiHouseholdStore {
     preferences: {
       ...initialHubState.preferences,
       householdId: primaryId,
+      householdName: initialHubState.preferences.householdName || DEFAULT_HOUSEHOLD_NAME,
     },
   };
   const seededStore = ensureSystemAdminInStore({
@@ -104,6 +197,20 @@ export function saveMultiHouseholdStore(store: MultiHouseholdStore): void {
   const activeWorkspace = store.households[store.activeHouseholdId];
   if (activeWorkspace?.state) {
     saveHubState(activeWorkspace.state);
+  }
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(OFFLINE_MULTI_STORE_KEY, JSON.stringify(store));
+    } catch {
+      try {
+        window.localStorage.setItem(
+          OFFLINE_MULTI_STORE_KEY,
+          JSON.stringify(buildCompactStoreForStorage(store))
+        );
+      } catch {
+        // Ignore storage quota failures silently
+      }
+    }
   }
 }
 
@@ -288,6 +395,76 @@ export function getHouseholdAssignedAdmin(
   );
 }
 
+export function findHeadOfHouseholdAdmin(
+  members: FamilyMember[] = [],
+  households?: Record<string, HouseholdWorkspace>
+): { admin?: FamilyMember; name: string; email: string; householdId?: string } {
+  const candidates: { member: FamilyMember; householdId?: string }[] = [];
+
+  if (households && Object.keys(households).length > 0) {
+    for (const ws of Object.values(households)) {
+      for (const m of ws.state.familyMembers) {
+        candidates.push({ member: m, householdId: ws.householdId });
+      }
+    }
+  }
+  for (const m of members) {
+    if (!candidates.some((c) => c.member.id === m.id)) {
+      candidates.push({ member: m });
+    }
+  }
+
+  const pickBest = (list: { member: FamilyMember; householdId?: string }[]) => {
+    const withRealEmail = list.find(
+      ({ member }) =>
+        member.email &&
+        member.email !== '—' &&
+        member.email.includes('@') &&
+        !member.email.toLowerCase().endsWith('.local')
+    );
+    if (withRealEmail) return withRealEmail;
+    return list.find(({ member }) => member.email && member.email !== '—' && member.email.includes('@')) ?? list[0];
+  };
+
+  const headAdmins = candidates.filter(
+    ({ member }) =>
+      member.role === 'Head of Household' && Boolean(member.isAdmin) && !isSystemAdminMember(member)
+  );
+  const headRole = candidates.filter(
+    ({ member }) => member.role === 'Head of Household' && !isSystemAdminMember(member)
+  );
+  const hhAdmins = candidates.filter(
+    ({ member }) => Boolean(member.isAdmin) && !isSystemAdminMember(member)
+  );
+  const anyAdmins = candidates.filter(({ member }) => Boolean(member.isAdmin));
+
+  const chosen =
+    (headAdmins.length > 0 ? pickBest(headAdmins) : undefined) ??
+    (headRole.length > 0 ? pickBest(headRole) : undefined) ??
+    (hhAdmins.length > 0 ? pickBest(hhAdmins) : undefined) ??
+    (anyAdmins.length > 0 ? pickBest(anyAdmins) : undefined);
+
+  const rawEmail = chosen?.member.email?.trim() ?? '';
+  const hasUsableEmail =
+    Boolean(rawEmail) &&
+    rawEmail !== '—' &&
+    rawEmail.includes('@') &&
+    !rawEmail.toLowerCase().endsWith('.local');
+
+  const resolvedEmail = hasUsableEmail
+    ? rawEmail
+    : rawEmail && rawEmail !== '—' && rawEmail.includes('@')
+    ? rawEmail
+    : 'Basaliza12@gmail.com';
+
+  return {
+    admin: chosen?.member,
+    name: chosen?.member.name || 'Head of Household',
+    email: resolvedEmail,
+    householdId: chosen?.householdId,
+  };
+}
+
 export async function createNewHouseholdWorkspace(params: {
   householdName: string;
   adminName: string;
@@ -341,6 +518,7 @@ export async function createNewHouseholdWorkspace(params: {
     notifications: [],
     requests: [],
     customRequestItems: {},
+    customBillCategories: [],
     prayerRequests: [],
     recurringRules: [],
     bills: [],

@@ -21,6 +21,73 @@ export function findMemberByIdentifier(
   if (!trimmed) return undefined;
 
   const lower = trimmed.toLowerCase();
+
+  // 1. Exact email match
+  const byEmail = members.find(
+    (m) => m.email && m.email !== '—' && m.email.trim().toLowerCase() === lower
+  );
+  if (byEmail) return byEmail;
+
+  // 2. Exact username (accountLabel) match
+  const byAccountLabel = members.find(
+    (m) => m.accountLabel && m.accountLabel.trim().toLowerCase() === lower
+  );
+  if (byAccountLabel) return byAccountLabel;
+
+  // 3. Exact full name match
+  const byFullName = members.find(
+    (m) => m.name && m.name.trim().toLowerCase() === lower
+  );
+  if (byFullName) return byFullName;
+
+  // 4. Exact firstName + surname match (when middle name is stored separately)
+  const byFirstLast = members.find((m) => {
+    const combined = [m.firstName, m.surname]
+      .filter(Boolean)
+      .join(' ')
+      .trim()
+      .toLowerCase();
+    return Boolean(combined && combined === lower);
+  });
+  if (byFirstLast) return byFirstLast;
+
+  // 5. Phone number match (normalized or raw digits)
+  const inputDigits = normalizePhoneDigits(trimmed);
+  const rawDigits = trimmed.replace(/\D/g, '');
+  if (inputDigits.length >= 6 || rawDigits.length >= 6) {
+    const byPhone = members.find((m) => {
+      if (!m.phone || m.phone === '—') return false;
+      const memberNorm = normalizePhoneDigits(m.phone);
+      const memberRaw = m.phone.replace(/\D/g, '');
+      return (
+        (inputDigits.length >= 6 && memberNorm === inputDigits) ||
+        (rawDigits.length >= 6 && memberRaw === rawDigits)
+      );
+    });
+    if (byPhone) return byPhone;
+  }
+
+  // 6. Unique single-name (first name or surname) match
+  const firstOrLastMatches = members.filter((m) => {
+    const first = (m.firstName ?? '').trim().toLowerCase();
+    const last = (m.surname ?? '').trim().toLowerCase();
+    return (Boolean(first) && first === lower) || (Boolean(last) && last === lower);
+  });
+  if (firstOrLastMatches.length === 1) {
+    return firstOrLastMatches[0];
+  }
+
+  // 7. Unique email local-part match
+  const emailLocalMatches = members.filter((m) => {
+    if (!m.email || m.email === '—' || !m.email.includes('@')) return false;
+    const localPart = m.email.split('@')[0]?.trim().toLowerCase();
+    return Boolean(localPart && localPart === lower);
+  });
+  if (emailLocalMatches.length === 1) {
+    return emailLocalMatches[0];
+  }
+
+  // 8. Legacy administrator aliases
   if (
     lower === 'admin@homemanagementhub.com' ||
     lower === 'admin@homemanagementhub.local' ||
@@ -36,30 +103,6 @@ export function findMemberByIdentifier(
         m.isAdmin
     );
     if (admin) return admin;
-  }
-
-  const byEmail = members.find(
-    (m) => m.email && m.email !== '—' && m.email.trim().toLowerCase() === lower
-  );
-  if (byEmail) return byEmail;
-
-  const byAccountLabel = members.find(
-    (m) => m.accountLabel && m.accountLabel.trim().toLowerCase() === lower
-  );
-  if (byAccountLabel) return byAccountLabel;
-
-  const inputDigits = normalizePhoneDigits(trimmed);
-  const rawDigits = trimmed.replace(/\D/g, '');
-  if (inputDigits.length >= 6 || rawDigits.length >= 6) {
-    return members.find((m) => {
-      if (!m.phone || m.phone === '—') return false;
-      const memberNorm = normalizePhoneDigits(m.phone);
-      const memberRaw = m.phone.replace(/\D/g, '');
-      return (
-        (inputDigits.length >= 6 && memberNorm === inputDigits) ||
-        (rawDigits.length >= 6 && memberRaw === rawDigits)
-      );
-    });
   }
 
   return undefined;
@@ -274,6 +317,62 @@ export function buildGmailComposeHref(
   url.searchParams.set('su', subject);
   url.searchParams.set('body', body);
   return url.toString();
+}
+
+export function buildAdminRecoveryEmailDetails(params: {
+  type: 'username' | 'password';
+  householdName?: string;
+  adminName: string;
+  adminEmail: string;
+  requesterIdentifier?: string;
+}): {
+  toEmail: string;
+  subject: string;
+  body: string;
+  mailtoHref: string | null;
+  gmailHref: string | null;
+} {
+  const hhName = params.householdName?.trim() || 'Basaliza Hub';
+  const toEmail = params.adminEmail.trim();
+  const requesterInfo = params.requesterIdentifier?.trim() || '(Not specified)';
+
+  const subject =
+    params.type === 'username'
+      ? `${hhName} — Forgot Username Request`
+      : `${hhName} — Forgot Password / PIN Reset Request`;
+
+  const body =
+    params.type === 'username'
+      ? [
+          `Hello ${params.adminName},`,
+          '',
+          `I need help recovering my username / login ID for ${hhName}.`,
+          '',
+          `My entered name, phone, or email: ${requesterInfo}`,
+          '',
+          'Please send me my registered username or login details so I can sign in.',
+          '',
+          'Thank you.',
+        ].join('\n')
+      : [
+          `Hello ${params.adminName},`,
+          '',
+          `I forgot my Security PIN / password for ${hhName} and need assistance resetting it or receiving a temporary PIN.`,
+          '',
+          `My entered email, phone, name, or username: ${requesterInfo}`,
+          '',
+          'Please issue a temporary PIN or help reset my access.',
+          '',
+          'Thank you.',
+        ].join('\n');
+
+  return {
+    toEmail,
+    subject,
+    body,
+    mailtoHref: buildExternalMailtoHref(toEmail, subject, body),
+    gmailHref: buildGmailComposeHref(toEmail, subject, body),
+  };
 }
 
 export function buildMailtoLoginDetailsHref(

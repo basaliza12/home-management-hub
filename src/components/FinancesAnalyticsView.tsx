@@ -11,7 +11,7 @@ import {
 } from '../types/hub';
 import { computeCategoryBudgetEvaluations } from '../utils/budgetAlerts';
 import { exportFinancesComprehensivePdf, ExportFormat, exportTableData } from '../utils/exportReport';
-import { formatMoney, toMonthKey } from '../utils/storage';
+import { formatMoney, toLocalDateKey, toMonthKey } from '../utils/storage';
 import { CategoryBudgetComparisonChart } from './CategoryBudgetComparisonChart';
 import { CategoryBudgetProgressBar } from './CategoryBudgetProgressBar';
 import { CategorySpendingD3Chart } from './CategorySpendingD3Chart';
@@ -23,6 +23,7 @@ interface FinancesAnalyticsViewProps {
   bills: BillEntry[];
   expenses: ExpenseEntry[];
   categoryBudgets: CategoryBudget[];
+  categoryAlertThresholds?: Record<string, number>;
   currency: CurrencyCode;
   colorMode?: ColorMode;
   monthlySpendingCap: number;
@@ -50,6 +51,7 @@ export function FinancesAnalyticsView({
   bills,
   expenses,
   categoryBudgets,
+  categoryAlertThresholds,
   currency,
   colorMode = 'light',
   monthlySpendingCap,
@@ -61,7 +63,7 @@ export function FinancesAnalyticsView({
   onDeleteExpense,
 }: FinancesAnalyticsViewProps) {
   const now = new Date();
-  const todayStr = now.toISOString().slice(0, 10);
+  const todayStr = toLocalDateKey(now);
   const currentMonthKey = toMonthKey(now);
   const currentMonthLabel = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 
@@ -77,6 +79,8 @@ export function FinancesAnalyticsView({
         actual: r.actual,
         rawPct: r.rawPct,
         exceeds80Pct: r.exceeds80Pct,
+        exceedsThreshold: r.exceedsThreshold,
+        thresholdPct: r.thresholdPct,
       })),
       bills,
       expenses,
@@ -151,12 +155,18 @@ export function FinancesAnalyticsView({
 
   const budgetRows = useMemo(
     () =>
-      computeCategoryBudgetEvaluations(bills, expenses, effectiveCategoryBudgets, currentMonthKey),
-    [bills, expenses, effectiveCategoryBudgets, currentMonthKey]
+      computeCategoryBudgetEvaluations(
+        bills,
+        expenses,
+        effectiveCategoryBudgets,
+        currentMonthKey,
+        categoryAlertThresholds
+      ),
+    [bills, expenses, effectiveCategoryBudgets, currentMonthKey, categoryAlertThresholds]
   );
 
   const flaggedBudgetRows = useMemo(
-    () => budgetRows.filter((row) => row.exceeds80Pct),
+    () => budgetRows.filter((row) => row.exceedsThreshold || row.overBudget),
     [budgetRows]
   );
 
@@ -273,6 +283,7 @@ export function FinancesAnalyticsView({
         bills={bills}
         expenses={expenses}
         categoryBudgets={effectiveCategoryBudgets}
+        categoryAlertThresholds={categoryAlertThresholds}
         currency={currency}
         colorMode={colorMode}
       />
@@ -289,7 +300,7 @@ export function FinancesAnalyticsView({
                 🎯 Monthly Category Budgets — {currentMonthLabel}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Track percentage of each monthly budget used so far; notifications trigger when spending exceeds 80%
+                Track percentage of each monthly budget used so far; notifications trigger when spending reaches each category&apos;s configured alert threshold
               </p>
             </div>
           </div>
@@ -313,12 +324,12 @@ export function FinancesAnalyticsView({
               <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
               <span>
                 Automated Budget Alert: {flaggedBudgetRows.length}{' '}
-                {flaggedBudgetRows.length === 1 ? 'category has' : 'categories have'} exceeded 80% of monthly budget
+                {flaggedBudgetRows.length === 1 ? 'category has' : 'categories have'} reached configured budget thresholds
               </span>
             </div>
             <p className="pl-6 text-[11px] text-amber-900 dark:text-amber-300">
               {flaggedBudgetRows
-                .map((r) => `${r.category} (${r.rawPct}%)`)
+                .map((r) => `${r.category} (${r.rawPct}% vs ${r.thresholdPct}% threshold)`)
                 .join(' · ')}
             </p>
           </div>
@@ -332,6 +343,7 @@ export function FinancesAnalyticsView({
               emoji={EXPENSE_EMOJI[row.category] ?? '📌'}
               spent={row.actual}
               monthlyLimit={row.monthlyLimit}
+              alertThresholdPct={row.thresholdPct}
               currency={currency}
               monthLabel={currentMonthLabel}
               onUpdateLimit={onUpdateCategoryBudget}

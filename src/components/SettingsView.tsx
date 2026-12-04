@@ -194,10 +194,20 @@ export function SettingsView({
 
   const handleSaveBudgetAlerts = (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdatePreferences(currency, householdName, accentTheme, currentColorMode, categoryThresholds);
+    onUpdatePreferences(
+      preferences.currency,
+      preferences.householdName,
+      preferences.accentTheme,
+      preferences.colorMode,
+      categoryThresholds
+    );
     setBudgetAlertsNotice('Custom budget alert threshold percentages saved successfully. Real-time notifications active.');
     setTimeout(() => setBudgetAlertsNotice(null), 4000);
   };
+
+  useEffect(() => {
+    setPasskeyActive(hasRegisteredPasskey(activeMember.id));
+  }, [activeMember.id]);
 
   useEffect(() => {
     const parts = splitMemberNameParts(activeMember);
@@ -216,6 +226,18 @@ export function SettingsView({
     setAccentTheme(preferences.accentTheme);
     setSpendingCap(String(preferences.monthlySpendingCap));
     setDefaultInvThreshold(String(preferences.defaultInventoryAlertThreshold ?? 2));
+    setCategoryThresholds({
+      Kitchen: 80,
+      Household: 80,
+      'Bills & Utilities': 90,
+      General: 80,
+      Bathroom: 80,
+      Bedroom: 80,
+      'Living Room': 80,
+      Personal: 80,
+      School: 80,
+      ...(preferences.categoryAlertThresholds ?? {}),
+    });
   }, [preferences]);
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -298,7 +320,13 @@ export function SettingsView({
 
   const handleSaveAppearance = (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdatePreferences(currency, householdName.trim() || 'Home Management Hub', accentTheme);
+    onUpdatePreferences(
+      currency,
+      householdName.trim() || 'Basaliza Hub',
+      accentTheme,
+      currentColorMode,
+      preferences.categoryAlertThresholds
+    );
     const parsedCap = Math.max(0, Number(spendingCap) || 0);
     onUpdateSpendingCap(parsedCap);
     const parsedThreshold = Math.max(0, Number(defaultInvThreshold) || 0);
@@ -1048,7 +1076,7 @@ export function SettingsView({
                         setAccentTheme(opt.id);
                         onUpdatePreferences(
                           currency,
-                          householdName.trim() || 'Home Management Hub',
+                          householdName.trim() || 'Basaliza Hub',
                           opt.id,
                           currentColorMode
                         );

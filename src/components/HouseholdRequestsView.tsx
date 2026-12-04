@@ -30,7 +30,7 @@ import {
   RequestStatus,
 } from '../types/hub';
 import { ExportFormat, exportTableData } from '../utils/exportReport';
-import { formatMoney, readFileAsProofAttachment } from '../utils/storage';
+import { formatMoney, readFileAsProofAttachment, toLocalDateKey } from '../utils/storage';
 import { AppError, ErrorDisplay, normalizeAppError, NormalizeErrorOptions } from './ErrorDisplay';
 import { ExportFormatButton } from './ExportFormatButton';
 import { ProofViewerModal } from './ProofViewerModal';
@@ -557,7 +557,7 @@ export function HouseholdRequestsView({
       r.notes,
     ]);
     exportTableData(format, {
-      filenameBase: `home-hub-household-requests-${new Date().toISOString().slice(0, 10)}`,
+      filenameBase: `home-hub-household-requests-${toLocalDateKey()}`,
       title: 'Household Requests Register',
       subtitle: `${filteredRequests.length} request${filteredRequests.length === 1 ? '' : 's'} · Currency: ${currency}`,
       headers,

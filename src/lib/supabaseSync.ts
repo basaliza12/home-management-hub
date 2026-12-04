@@ -75,8 +75,55 @@ const DEFAULT_DEVOTION_STATE: DevotionSyncState = {
   customIntentions: {},
 };
 
-const passkeyMemoryCache = new Map<string, MemberPasskeyRow>();
-let devotionMemoryCache: DevotionSyncState = { ...DEFAULT_DEVOTION_STATE };
+const OFFLINE_PASSKEYS_STORAGE_KEY = 'basaliza_hub_passkeys_v1';
+const OFFLINE_DEVOTION_STORAGE_KEY = 'basaliza_hub_devotion_v1';
+
+const passkeyMemoryCache = new Map<string, MemberPasskeyRow>(
+  (() => {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_PASSKEYS_STORAGE_KEY);
+      if (!raw) return [];
+      const rows = JSON.parse(raw) as MemberPasskeyRow[];
+      return Array.isArray(rows) ? rows.map((r) => [r.member_id, r] as [string, MemberPasskeyRow]) : [];
+    } catch {
+      return [];
+    }
+  })()
+);
+
+function persistPasskeysLocally() {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(
+      OFFLINE_PASSKEYS_STORAGE_KEY,
+      JSON.stringify(Array.from(passkeyMemoryCache.values()))
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+let devotionMemoryCache: DevotionSyncState = (() => {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_DEVOTION_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<DevotionSyncState>;
+        return {
+          morningReminderTime: parsed.morningReminderTime || '07:00',
+          eveningReminderTime: parsed.eveningReminderTime || '20:30',
+          morningPrayedDates: parsed.morningPrayedDates ?? {},
+          eveningPrayedDates: parsed.eveningPrayedDates ?? {},
+          customIntentions: parsed.customIntentions ?? {},
+        };
+      }
+    } catch {
+      // Ignore corrupt devotion cache
+    }
+  }
+  return { ...DEFAULT_DEVOTION_STATE };
+})();
 const devotionListeners = new Set<(state: DevotionSyncState) => void>();
 
 export function getCachedPasskey(memberId: string): MemberPasskeyRow | undefined {
@@ -85,6 +132,7 @@ export function getCachedPasskey(memberId: string): MemberPasskeyRow | undefined
 
 export function setCachedPasskey(row: MemberPasskeyRow): void {
   passkeyMemoryCache.set(row.member_id, row);
+  persistPasskeysLocally();
 }
 
 export function getCachedDevotionState(): DevotionSyncState {
@@ -100,6 +148,13 @@ export function subscribeDevotionState(listener: (state: DevotionSyncState) => v
 
 function notifyDevotionListeners(next: DevotionSyncState) {
   devotionMemoryCache = next;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(OFFLINE_DEVOTION_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
   devotionListeners.forEach((cb) => cb(next));
 }
 
@@ -172,7 +227,7 @@ function splitHubStateForStorage(ws: HouseholdWorkspace): HouseholdRow {
   void _members;
   return {
     id: ws.householdId,
-    household_name: preferences.householdName || 'Home Management Hub',
+    household_name: preferences.householdName || 'Basaliza Hub',
     currency: preferences.currency === 'USD' ? 'USD' : 'UGX',
     preferences,
     hub_data: hubData,
@@ -231,6 +286,7 @@ export async function fetchMultiHouseholdStoreFromSupabase(
     for (const pk of pkRes.data as MemberPasskeyRow[]) {
       passkeyMemoryCache.set(pk.member_id, pk);
     }
+    persistPasskeysLocally();
   }
 
   let testEnvironment = Boolean(fallbackSeedStore.testEnvironment);
@@ -455,6 +511,7 @@ export async function upsertPasskeyInSupabase(
   record: MemberPasskeyRow
 ): Promise<void> {
   setCachedPasskey(record);
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   const client = getSupabaseClient();
   if (!client) return;
   const { error } = await client
@@ -469,18 +526,25 @@ export async function fetchPasskeyFromSupabase(
   memberId: string
 ): Promise<MemberPasskeyRow | null> {
   const cached = passkeyMemoryCache.get(memberId);
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return cached ?? null;
+  }
   const client = getSupabaseClient();
   if (!client) return cached ?? null;
-  const { data, error } = await client
-    .from('member_passkeys')
-    .select('*')
-    .eq('member_id', memberId)
-    .maybeSingle();
-  if (error) return cached ?? null;
-  if (data) {
-    const row = data as MemberPasskeyRow;
-    passkeyMemoryCache.set(row.member_id, row);
-    return row;
+  try {
+    const { data, error } = await client
+      .from('member_passkeys')
+      .select('*')
+      .eq('member_id', memberId)
+      .maybeSingle();
+    if (error) return cached ?? null;
+    if (data) {
+      const row = data as MemberPasskeyRow;
+      setCachedPasskey(row);
+      return row;
+    }
+  } catch {
+    return cached ?? null;
   }
   return cached ?? null;
 }
@@ -571,10 +635,13 @@ export function subscribeToSupabaseRealtime(handlers: {
       (payload) => {
         if (payload.eventType === 'DELETE') {
           const oldPk = payload.old as { member_id?: string } | null;
-          if (oldPk?.member_id) passkeyMemoryCache.delete(oldPk.member_id);
+          if (oldPk?.member_id) {
+            passkeyMemoryCache.delete(oldPk.member_id);
+            persistPasskeysLocally();
+          }
         } else if (payload.new) {
           const row = payload.new as MemberPasskeyRow;
-          passkeyMemoryCache.set(row.member_id, row);
+          setCachedPasskey(row);
         }
       }
     )

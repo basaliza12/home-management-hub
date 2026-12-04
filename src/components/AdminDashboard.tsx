@@ -50,7 +50,7 @@ import {
   formatLastSeenTimestamp,
   isMemberEffectivelyOnline,
 } from '../utils/presence';
-import { downloadTextFile, escapeCsvCell, formatMoney } from '../utils/storage';
+import { downloadTextFile, escapeCsvCell, formatMoney, toLocalDateKey } from '../utils/storage';
 import { MemberAvatar } from './MemberAvatar';
 
 interface AdminDashboardProps {
@@ -699,14 +699,14 @@ export function AdminDashboard({
     ]);
 
     const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    downloadTextFile(`audit-log-${new Date().toISOString().slice(0, 10)}.csv`, csvContent, 'text/csv');
+    downloadTextFile(`audit-log-${toLocalDateKey()}.csv`, csvContent, 'text/csv');
   };
 
   // Export Audit Logs as JSON
   const handleExportAuditJson = () => {
     const jsonStr = JSON.stringify(filteredAuditLogs, null, 2);
     downloadTextFile(
-      `audit-log-${new Date().toISOString().slice(0, 10)}.json`,
+      `audit-log-${toLocalDateKey()}.json`,
       jsonStr,
       'application/json'
     );

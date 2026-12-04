@@ -14,6 +14,7 @@ import {
   BillCategory,
   BillEntry,
   CurrencyCode,
+  CustomBillCategory,
   FamilyMember,
   HouseholdRequest,
   HubState,
@@ -26,6 +27,8 @@ import { createSeedDeviceSyncs } from './deviceSync';
 import { createDefaultNotificationPrefs } from './notifications';
 
 export const PRIMARY_HOUSEHOLD_ID = 'hh-primary';
+export const DEFAULT_HOUSEHOLD_NAME = 'Basaliza Hub';
+const OFFLINE_HUB_STATE_STORAGE_KEY = 'basaliza_hub_offline_state_v1';
 let inMemoryHubStateCache: HubState | null = null;
 
 function pad2(n: number): string {
@@ -34,6 +37,19 @@ function pad2(n: number): string {
 
 export function toMonthKey(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`;
+}
+
+export function toLocalDateKey(date = new Date()): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
+
+export function addDaysToLocalDateKey(dateKey: string, deltaDays: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  const base = match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : new Date();
+  base.setDate(base.getDate() + deltaDays);
+  return toLocalDateKey(base);
 }
 
 export function formatDueDateForMonth(year: number, monthIndex: number, day: number): string {
@@ -95,6 +111,8 @@ export function syncRecurringCycles(
               amountPaid: 0,
               status: 'Pending',
               requestedBy: rule.requestedBy ?? state.familyMembers.find((m) => m.role !== 'System Administrator')?.name ?? 'Head of Household',
+              responsibleMemberId: rule.responsibleMemberId,
+              remindMe: rule.remindMe,
               recurringRuleId: rule.id,
               cycleKey,
               createdAt: new Date().toISOString(),
@@ -115,6 +133,8 @@ export function syncRecurringCycles(
             amountPaid: 0,
             status: 'Pending',
             requestedBy: rule.requestedBy ?? state.familyMembers.find((m) => m.role !== 'System Administrator')?.name ?? 'Head of Household',
+            responsibleMemberId: rule.responsibleMemberId,
+            remindMe: rule.remindMe,
             recurringRuleId: rule.id,
             cycleKey,
             createdAt: new Date().toISOString(),
@@ -215,6 +235,8 @@ export function forceTriggerRecurringCycles(
         amountPaid: 0,
         status: 'Pending',
         requestedBy: rule.requestedBy ?? workingState.familyMembers.find((m) => m.role !== 'System Administrator')?.name ?? 'Head of Household',
+        responsibleMemberId: rule.responsibleMemberId,
+        remindMe: rule.remindMe,
         recurringRuleId: rule.id,
         cycleKey,
         createdAt: new Date().toISOString(),
@@ -405,7 +427,14 @@ export function normalizeHubState(
       rawShoppingList
     );
 
-    const householdName = parsed.preferences?.householdName ?? 'Home Management Hub';
+    const rawHhName = parsed.preferences?.householdName?.trim() ?? '';
+    const householdName =
+      !rawHhName ||
+      rawHhName === 'Home Management Hub' ||
+      rawHhName === 'Family Residence' ||
+      rawHhName === 'Household Workspace'
+        ? DEFAULT_HOUSEHOLD_NAME
+        : rawHhName;
     const emailInvitationRuleEnabled = parsed.preferences?.emailInvitationRuleEnabled ?? false;
     const rawMessages = Array.isArray(parsed.messages) ? parsed.messages : defaults.messages;
 
@@ -423,6 +452,12 @@ export function normalizeHubState(
         parsed.customRequestItems && typeof parsed.customRequestItems === 'object'
           ? parsed.customRequestItems
           : {},
+      customBillCategories: Array.isArray(parsed.customBillCategories)
+        ? parsed.customBillCategories.filter(
+            (c): c is CustomBillCategory =>
+              Boolean(c && typeof c.name === 'string' && c.name.trim())
+          )
+        : [],
       prayerRequests: syncDailyPrayerRequests(
         Array.isArray(parsed.prayerRequests) ? parsed.prayerRequests : []
       ),
@@ -523,14 +558,59 @@ export function normalizeHubState(
   return syncRecurringCycles(migrated).nextState;
 }
 
+function buildCompactStateForStorage(state: HubState): HubState {
+  return {
+    ...state,
+    familyMembers: state.familyMembers.map((m) => ({
+      ...m,
+      photoUrl: m.photoUrl && m.photoUrl.length > 8000 ? undefined : m.photoUrl,
+    })),
+    socialPosts: state.socialPosts?.map((p) => ({
+      ...p,
+      photoUrl: p.photoUrl && p.photoUrl.length > 8000 ? undefined : p.photoUrl,
+    })),
+    requests: state.requests.map((req) => ({
+      ...req,
+      proofs: req.proofs?.map((pr) => ({
+        ...pr,
+        dataUrl: pr.dataUrl && pr.dataUrl.length > 8000 ? '' : pr.dataUrl,
+      })),
+    })),
+    bills: state.bills.map((b) => ({
+      ...b,
+      proofs: b.proofs?.map((pr) => ({
+        ...pr,
+        dataUrl: pr.dataUrl && pr.dataUrl.length > 8000 ? '' : pr.dataUrl,
+      })),
+    })),
+  };
+}
+
 export function loadHubState(): HubState {
   if (inMemoryHubStateCache) {
     return inMemoryHubStateCache;
   }
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(OFFLINE_HUB_STATE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<HubState>;
+        const normalized = normalizeHubState(parsed, PRIMARY_HOUSEHOLD_ID);
+        inMemoryHubStateCache = normalized;
+        return normalized;
+      }
+    } catch {
+      // Ignore corrupt localStorage snapshot and fall back cleanly
+    }
+  }
   const seeded = createPublishedProductionState();
   const withId: HubState = {
     ...seeded,
-    preferences: { ...seeded.preferences, householdId: PRIMARY_HOUSEHOLD_ID },
+    preferences: {
+      ...seeded.preferences,
+      householdId: PRIMARY_HOUSEHOLD_ID,
+      householdName: DEFAULT_HOUSEHOLD_NAME,
+    },
   };
   const { nextState } = syncRecurringCycles(withId);
   inMemoryHubStateCache = nextState;
@@ -539,6 +619,20 @@ export function loadHubState(): HubState {
 
 export function saveHubState(state: HubState): void {
   inMemoryHubStateCache = state;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(OFFLINE_HUB_STATE_STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      try {
+        window.localStorage.setItem(
+          OFFLINE_HUB_STATE_STORAGE_KEY,
+          JSON.stringify(buildCompactStateForStorage(state))
+        );
+      } catch {
+        // Ignore storage quota failures silently
+      }
+    }
+  }
 }
 
 export function formatMoney(amount: number, currency: CurrencyCode = 'UGX'): string {
@@ -615,10 +709,77 @@ export interface BillCategorySuggestion {
   reason: string;
 }
 
+export const DEFAULT_BILL_CATEGORY_EMOJI: Record<string, string> = {
+  'Electricity(UEDCL)': '⚡',
+  'Water(NWSC)': '💧',
+  Rent: '🏠',
+  'Garbage Collection': '🗑️',
+  'Home Internet': '📶',
+  'Television Subscription': '📺',
+  Security: '🛡️',
+  'School fees': '🎓',
+};
+
+export function getBillCategoryEmoji(
+  category: string,
+  customCategories: CustomBillCategory[] = []
+): string {
+  if (DEFAULT_BILL_CATEGORY_EMOJI[category]) {
+    return DEFAULT_BILL_CATEGORY_EMOJI[category];
+  }
+  const normalized = category.trim().toLowerCase();
+  const customMatch = customCategories.find(
+    (c) => c.name.trim().toLowerCase() === normalized
+  );
+  if (customMatch?.emoji) return customMatch.emoji;
+
+  if (normalized.includes('internet') || normalized.includes('wifi') || normalized.includes('fiber')) {
+    return '🌐';
+  }
+  if (normalized.includes('insurance') || normalized.includes('cover')) {
+    return '🛡️';
+  }
+  if (normalized.includes('education') || normalized.includes('school') || normalized.includes('tuition')) {
+    return '🎓';
+  }
+  if (normalized.includes('health') || normalized.includes('medical') || normalized.includes('clinic')) {
+    return '🩺';
+  }
+  if (normalized.includes('transport') || normalized.includes('fuel') || normalized.includes('car')) {
+    return '🚗';
+  }
+  if (normalized.includes('loan') || normalized.includes('bank') || normalized.includes('mortgage')) {
+    return '🏦';
+  }
+  return '🏷️';
+}
+
+export function resolveBillResponsibleMember(
+  bill: Pick<BillEntry, 'responsibleMemberId' | 'requestedBy'>,
+  familyMembers: FamilyMember[]
+): FamilyMember | undefined {
+  const nonSysMembers = familyMembers.filter((m) => m.role !== 'System Administrator');
+  if (bill.responsibleMemberId) {
+    const byId = nonSysMembers.find((m) => m.id === bill.responsibleMemberId);
+    if (byId) return byId;
+  }
+  const targetName = (bill.requestedBy ?? '').trim().toLowerCase();
+  if (targetName) {
+    const byName = nonSysMembers.find(
+      (m) =>
+        m.name.trim().toLowerCase() === targetName ||
+        (m.accountLabel ?? '').trim().toLowerCase() === targetName
+    );
+    if (byName) return byName;
+  }
+  return nonSysMembers.find((m) => Boolean(m.isAdmin)) ?? nonSysMembers[0];
+}
+
 export function suggestBillCategory(
   billName: string,
   recurringRules: RecurringBillRule[] = [],
-  previousBills: BillEntry[] = []
+  previousBills: BillEntry[] = [],
+  customCategories: CustomBillCategory[] = []
 ): BillCategorySuggestion | null {
   const normalized = billName.trim().toLowerCase();
   if (normalized.length < 2) return null;
@@ -640,7 +801,24 @@ export function suggestBillCategory(
     }
   }
 
-  // 2. Check explicit utility keywords (e.g., NWSC, UEDCL, Rent, Fiber, etc.)
+  // 2. Check custom categories created by the household
+  for (const custom of customCategories) {
+    const catLower = custom.name.trim().toLowerCase();
+    if (!catLower) continue;
+    const catTokens = catLower.split(/\s+/).filter((t) => t.length >= 3);
+    if (
+      normalized.includes(catLower) ||
+      catLower.includes(normalized) ||
+      catTokens.some((tok) => normalized.includes(tok))
+    ) {
+      return {
+        category: custom.name,
+        reason: `Matched custom category "${custom.name}"`,
+      };
+    }
+  }
+
+  // 3. Check explicit utility keywords (e.g., NWSC, UEDCL, Rent, Fiber, etc.)
   for (const rule of BILL_KEYWORD_RULES) {
     const matchedKeyword = rule.keywords.find((kw) => normalized.includes(kw));
     if (matchedKeyword) {
@@ -651,7 +829,7 @@ export function suggestBillCategory(
     }
   }
 
-  // 3. Check previous bill history
+  // 4. Check previous bill history
   const sortedPrev = [...previousBills].sort((a, b) => b.dueDate.localeCompare(a.dueDate));
   const tokens = normalized.split(/\s+/).filter((t) => t.length >= 3);
   for (const bill of sortedPrev) {

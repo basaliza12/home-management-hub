@@ -7,10 +7,10 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AccountType, CurrencyCode, LedgerAccount, LedgerTransaction } from '../types/hub';
 import { ExportFormat, exportTableData } from '../utils/exportReport';
-import { formatMoney } from '../utils/storage';
+import { formatMoney, toLocalDateKey } from '../utils/storage';
 import { ExportFormatButton } from './ExportFormatButton';
 
 interface LedgerAccountsViewProps {
@@ -45,15 +45,17 @@ export function LedgerAccountsView({
   onAddTransaction,
   onDeleteTransaction,
 }: LedgerAccountsViewProps) {
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = toLocalDateKey();
 
   const [selectedAccountId, setSelectedAccountId] = useState<string>('All');
   const [showNewAccountForm, setShowNewAccountForm] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
 
   // Transfer funds state
-  const [transferFromId, setTransferFromId] = useState('');
-  const [transferToId, setTransferToId] = useState('');
+  const [transferFromId, setTransferFromId] = useState(accounts[0]?.id ?? '');
+  const [transferToId, setTransferToId] = useState(
+    () => accounts.find((a) => a.id !== (accounts[0]?.id ?? ''))?.id ?? ''
+  );
   const [transferAmount, setTransferAmount] = useState('');
   const [transferDate, setTransferDate] = useState(todayStr);
   const [transferDesc, setTransferDesc] = useState('');
@@ -84,6 +86,27 @@ export function LedgerAccountsView({
   const [txDesc, setTxDesc] = useState('');
   const [txAmt, setTxAmt] = useState('');
   const [txRef, setTxRef] = useState('');
+
+  useEffect(() => {
+    if (accounts.length === 0) {
+      if (txAccountId) setTxAccountId('');
+      if (transferFromId) setTransferFromId('');
+      if (transferToId) setTransferToId('');
+      return;
+    }
+    if (!accounts.some((a) => a.id === txAccountId)) {
+      setTxAccountId(accounts[0].id);
+    }
+    const nextFrom = accounts.some((a) => a.id === transferFromId)
+      ? transferFromId
+      : accounts[0].id;
+    if (nextFrom !== transferFromId) {
+      setTransferFromId(nextFrom);
+    }
+    if (!accounts.some((a) => a.id === transferToId) || transferToId === nextFrom) {
+      setTransferToId(accounts.find((a) => a.id !== nextFrom)?.id ?? '');
+    }
+  }, [accounts, txAccountId, transferFromId, transferToId]);
 
   const accountBalances = useMemo(() => {
     const map = new Map<string, number>();
@@ -842,14 +865,33 @@ export function LedgerAccountsView({
             </div>
 
             <form onSubmit={handleExecuteTransfer} className="space-y-3">
+              {accounts.length < 2 && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                  Add at least two ledger accounts to transfer funds between accounts.
+                </p>
+              )}
+
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  From Account (Source)
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    From Account (Source)
+                  </label>
+                  {transferFromId && (
+                    <span className="font-mono tabular-nums text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      Available: {formatMoney(accountBalances.get(transferFromId) ?? 0, currency)}
+                    </span>
+                  )}
+                </div>
                 <select
                   required
                   value={transferFromId}
-                  onChange={(e) => setTransferFromId(e.target.value)}
+                  onChange={(e) => {
+                    const nextFrom = e.target.value;
+                    setTransferFromId(nextFrom);
+                    if (nextFrom === transferToId) {
+                      setTransferToId(accounts.find((a) => a.id !== nextFrom)?.id ?? '');
+                    }
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-800 focus:outline-none"
                 >
                   <option value="">Select source account...</option>
@@ -859,6 +901,21 @@ export function LedgerAccountsView({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  disabled={!transferFromId || !transferToId}
+                  onClick={() => {
+                    setTransferFromId(transferToId);
+                    setTransferToId(transferFromId);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 transition-colors"
+                >
+                  <ArrowLeftRight className="h-3 w-3" aria-hidden="true" />
+                  <span>Swap Accounts</span>
+                </button>
               </div>
 
               <div>
@@ -912,6 +969,17 @@ export function LedgerAccountsView({
                 </div>
               </div>
 
+              {transferFromId &&
+                Number(transferAmount) > (accountBalances.get(transferFromId) ?? 0) && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                    Note: Transfer amount exceeds current source account balance (
+                    <span className="font-mono tabular-nums">
+                      {formatMoney(accountBalances.get(transferFromId) ?? 0, currency)}
+                    </span>
+                    ).
+                  </p>
+                )}
+
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Description / Purpose
@@ -925,6 +993,19 @@ export function LedgerAccountsView({
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Reference / Receipt No. (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={transferRef}
+                  onChange={(e) => setTransferRef(e.target.value)}
+                  placeholder="e.g. TXN-88421"
+                  className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:border-teal-800 focus:outline-none"
+                />
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -935,7 +1016,13 @@ export function LedgerAccountsView({
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-teal-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                  disabled={
+                    accounts.length < 2 ||
+                    !transferFromId ||
+                    !transferToId ||
+                    transferFromId === transferToId
+                  }
+                  className="rounded-lg bg-teal-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
                 >
                   Execute Transfer
                 </button>

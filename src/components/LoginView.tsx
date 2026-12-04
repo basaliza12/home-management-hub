@@ -1,42 +1,48 @@
 import {
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   Fingerprint,
-  Home,
   KeyRound,
   Lock,
   Mail,
   Moon,
+  Send,
   ShieldCheck,
   Sun,
   UserCheck,
+  WifiOff,
+  X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ColorMode,
   FamilyMember,
   HouseholdWorkspace,
-  HubState,
 } from '../types/hub';
-import { ErrorDisplay } from './ErrorDisplay';
-import { PasswordResetView } from './PasswordResetView';
 import {
+  buildAdminRecoveryEmailDetails,
   findMemberByIdentifier,
-  isSystemAdminMember,
   isValidPinFormat,
   verifyForgotPasswordChallenge,
   verifyMemberPin,
 } from '../utils/auth';
 import {
-  findHouseholdByName,
+  findHeadOfHouseholdAdmin,
   findMemberAcrossHouseholdsByIdentifier,
-  findSystemAdminInStore,
 } from '../utils/households';
-import { MemberAvatar } from './MemberAvatar';
-import { sendPasswordResetOrMagicLinkEmail } from '../utils/resendEmail';
+import {
+  sendEmailViaResend,
+  sendPasswordResetOrMagicLinkEmail,
+} from '../utils/resendEmail';
 import { authenticateWithPasskey } from '../utils/webauthn';
+import { ErrorDisplay } from './ErrorDisplay';
+import { MemberAvatar } from './MemberAvatar';
+import { PasswordResetView } from './PasswordResetView';
 
 interface LoginViewProps {
   householdName?: string;
@@ -59,9 +65,12 @@ interface LoginViewProps {
     member?: FamilyMember;
     stage?: 'clicked' | 'submitted';
     householdId?: string;
+    recoveryType?: 'username' | 'password';
   }) => void;
   sessionNotice?: string | null;
   onClearSessionNotice?: () => void;
+  isOnline?: boolean;
+  unsyncedChanges?: number;
 }
 
 type AuthMode =
@@ -71,12 +80,19 @@ type AuthMode =
   | 'change-temp-pin'
   | 'password-reset';
 
-type LoginRoleOption = 'member' | 'household-admin' | 'sysadmin';
+interface AdminEmailPromptState {
+  type: 'username' | 'password';
+  requesterInput: string;
+  sentNotice: string | null;
+  copied: boolean;
+  sending: boolean;
+}
 
 const HERO_HOME_IMAGE = '/src/assets/images/overview_family_home_1795763977266.jpg';
+const SINGLE_HOUSEHOLD_NAME = 'Basaliza Hub';
 
 export function LoginView({
-  householdName = 'Home Management Hub',
+  householdName = SINGLE_HOUSEHOLD_NAME,
   members = [],
   households,
   invitedHouseholdId,
@@ -89,7 +105,16 @@ export function LoginView({
   onForgotPasswordClick,
   sessionNotice,
   onClearSessionNotice,
+  isOnline = true,
+  unsyncedChanges = 0,
 }: LoginViewProps) {
+  const activeHouseholdName =
+    householdName &&
+    householdName !== 'Home Management Hub' &&
+    householdName !== 'Family Residence'
+      ? householdName
+      : SINGLE_HOUSEHOLD_NAME;
+
   const validInviteActive = Boolean(
     invitedMember &&
       invitedToken &&
@@ -99,23 +124,10 @@ export function LoginView({
 
   const [mode, setMode] = useState<AuthMode>('login');
 
-  // Single Unified Login State (zero pre-auth household or member disclosure)
-  const [loginRole, setLoginRole] = useState<LoginRoleOption>(() => {
-    if (validInviteActive && invitedMember) {
-      if (isSystemAdminMember(invitedMember)) return 'sysadmin';
-      if (invitedMember.isAdmin) return 'household-admin';
-    }
-    return 'member';
-  });
-  const [householdNameInput, setHouseholdNameInput] = useState(() => {
-    if (validInviteActive && invitedHouseholdId && households?.[invitedHouseholdId]) {
-      return households[invitedHouseholdId].state.preferences?.householdName ?? '';
-    }
-    return '';
-  });
+  // Single-household login form: ONLY Email / Phone Number / Name / Username + Security PIN
   const [identifier, setIdentifier] = useState(() => {
     if (validInviteActive && invitedMember) {
-      return invitedMember.email !== '—' ? invitedMember.email : invitedMember.phone ?? '';
+      return invitedMember.email !== '—' ? invitedMember.email : invitedMember.phone ?? invitedMember.name;
     }
     return '';
   });
@@ -126,7 +138,10 @@ export function LoginView({
   const [busy, setBusy] = useState(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
-  // First-Time Admin PIN Setup state (only entered after matching an admin account on submit)
+  // Automatic Household Admin (Head of Household) Email Prompt for Forgot Username / Password
+  const [adminEmailPrompt, setAdminEmailPrompt] = useState<AdminEmailPromptState | null>(null);
+
+  // First-Time Admin PIN Setup state
   const [setupTarget, setSetupTarget] = useState<{
     member: FamilyMember;
     householdId?: string;
@@ -159,52 +174,60 @@ export function LoginView({
   useEffect(() => {
     if (validInviteActive && invitedMember) {
       setMode('login');
-      if (isSystemAdminMember(invitedMember)) {
-        setLoginRole('sysadmin');
-      } else if (invitedMember.isAdmin) {
-        setLoginRole('household-admin');
-      } else {
-        setLoginRole('member');
-      }
-      if (invitedHouseholdId && households?.[invitedHouseholdId]) {
-        setHouseholdNameInput(
-          households[invitedHouseholdId].state.preferences?.householdName ?? ''
-        );
-      }
       setIdentifier(
         invitedMember.email && invitedMember.email !== '—'
           ? invitedMember.email
-          : invitedMember.phone ?? ''
+          : invitedMember.phone ?? invitedMember.name
       );
       setAuthNotice(
         `Invitation link active for ${invitedMember.name}. Enter your temporary PIN to activate your account and create your personal PIN.`
       );
     }
-  }, [validInviteActive, invitedMember, invitedHouseholdId, households]);
+  }, [validInviteActive, invitedMember]);
+
+  const headAdminInfo = useMemo(
+    () => findHeadOfHouseholdAdmin(members, households),
+    [members, households]
+  );
+
+  const primaryHouseholdId = useMemo(() => {
+    if (invitedHouseholdId && households?.[invitedHouseholdId]) {
+      return invitedHouseholdId;
+    }
+    if (households) {
+      const entries = Object.values(households);
+      const basaliza = entries.find(
+        (ws) =>
+          (ws.state.preferences?.householdName ?? '').trim().toLowerCase() === 'basaliza hub'
+      );
+      return basaliza?.householdId ?? entries[0]?.householdId;
+    }
+    return undefined;
+  }, [households, invitedHouseholdId]);
 
   const lookupMemberEverywhere = (
     rawId: string
   ): { member: FamilyMember; householdId?: string; householdName?: string } | undefined => {
+    const clean = rawId.trim();
+    if (!clean) return undefined;
+
     if (households && Object.keys(households).length > 0) {
-      const targetWs = householdNameInput.trim()
-        ? findHouseholdByName(households, householdNameInput)
-        : undefined;
       const hit = findMemberAcrossHouseholdsByIdentifier(
         households,
-        rawId,
-        targetWs?.householdId
+        clean,
+        primaryHouseholdId
       );
       if (hit) {
         return {
           member: hit.member,
           householdId: hit.householdId,
-          householdName: hit.householdState.preferences?.householdName,
+          householdName: hit.householdState.preferences?.householdName || activeHouseholdName,
         };
       }
     }
-    const localHit = findMemberByIdentifier(members, rawId);
+    const localHit = findMemberByIdentifier(members, clean);
     return localHit
-      ? { member: localHit, householdId: invitedHouseholdId, householdName }
+      ? { member: localHit, householdId: invitedHouseholdId, householdName: activeHouseholdName }
       : undefined;
   };
 
@@ -215,168 +238,140 @@ export function LoginView({
     if (!cleanId) {
       return {
         ok: false,
-        error: 'Please enter your registered email, phone number, name, or username.',
+        error: 'Please enter your Email, Phone Number, Name, or Username.',
       };
     }
 
-    if (loginRole === 'sysadmin') {
-      const hasMulti = Boolean(households && Object.keys(households).length > 0);
-      if (hasMulti && households) {
-        const allSysAdmins: { householdId: string; householdState: HubState; member: FamilyMember }[] = [];
-        for (const ws of Object.values(households)) {
-          for (const m of ws.state.familyMembers) {
-            if (isSystemAdminMember(m)) {
-              allSysAdmins.push({
-                householdId: ws.householdId,
-                householdState: ws.state,
-                member: m,
-              });
-            }
-          }
-        }
-        const matchedEntry = allSysAdmins.find((entry) =>
-          Boolean(findMemberByIdentifier([entry.member], cleanId))
-        );
-        if (matchedEntry) {
-          return {
-            ok: true,
-            member: matchedEntry.member,
-            householdId: matchedEntry.householdId,
-            resolvedHouseholdName:
-              matchedEntry.householdState.preferences?.householdName ?? householdName,
-          };
-        }
-        const primarySys = findSystemAdminInStore(households);
-        if (primarySys) {
-          return {
-            ok: true,
-            member: primarySys.member,
-            householdId: primarySys.householdId,
-            resolvedHouseholdName:
-              primarySys.householdState.preferences?.householdName ?? householdName,
-          };
-        }
-      } else {
-        const sysAdmins = members.filter((m) => isSystemAdminMember(m));
-        const localSys = findMemberByIdentifier(sysAdmins, cleanId);
-        if (localSys) {
-          return {
-            ok: true,
-            member: localSys,
-            householdId: invitedHouseholdId,
-            resolvedHouseholdName: householdName,
-          };
-        }
-        const firstSys = members.find((m) => isSystemAdminMember(m));
-        if (firstSys) {
-          return {
-            ok: true,
-            member: firstSys,
-            householdId: invitedHouseholdId,
-            resolvedHouseholdName: householdName,
-          };
-        }
-      }
-      // Fallback fallback system administrator object so login never fails
-      const fallbackSysAdmin: FamilyMember = {
-        id: 'mem-admin',
-        name: 'System Administrator',
-        role: 'System Administrator',
-        email: 'admin@homemanagementhub.local',
-        accountLabel: 'sysadmin',
-        isAdmin: true,
-        rights: {
-          canManageBills: true,
-          canValidateRequests: true,
-          canApproveRequests: true,
-          canValidateMeals: true,
-          canAssignTasks: true,
-          canEditCalendar: true,
-          canManageLedger: true,
-          canEditInventory: true,
-        },
-        createdAt: new Date().toISOString(),
-      };
-      return {
-        ok: true,
-        member: fallbackSysAdmin,
-        householdId: Object.keys(households || {})[0] ?? invitedHouseholdId,
-        resolvedHouseholdName: householdName,
-      };
-    }
-
-    // Member or Household Admin strictly requires Household Name
-    const cleanHhName = householdNameInput.trim();
-    if (!cleanHhName) {
+    const hit = lookupMemberEverywhere(cleanId);
+    if (!hit) {
       return {
         ok: false,
-        error: 'Please enter your household name before signing in.',
+        error: `No ${activeHouseholdName} account matches that email, phone number, name, or username.`,
       };
     }
 
-    let workspaceMembers: FamilyMember[] = [];
-    let resolvedHhId: string | undefined = invitedHouseholdId;
-    let resolvedHhName = householdName;
-
-    if (households && Object.keys(households).length > 0) {
-      const ws = findHouseholdByName(households, cleanHhName);
-      if (!ws) {
-        return {
-          ok: false,
-          error:
-            'No household matches that exact household name. Check the spelling with your Household Admin.',
-        };
-      }
-      workspaceMembers = ws.state.familyMembers;
-      resolvedHhId = ws.householdId;
-      resolvedHhName = ws.state.preferences?.householdName ?? cleanHhName;
-    } else {
-      if (householdName.trim().toLowerCase() !== cleanHhName.toLowerCase()) {
-        return {
-          ok: false,
-          error:
-            'No household matches that exact household name. Check the spelling with your Household Admin.',
-        };
-      }
-      workspaceMembers = members;
-    }
-
-    if (loginRole === 'household-admin') {
-      const adminPool = workspaceMembers.filter(
-        (m) => Boolean(m.isAdmin) && !isSystemAdminMember(m)
-      );
-      const matched = findMemberByIdentifier(adminPool, cleanId);
-      if (!matched) {
-        return {
-          ok: false,
-          error: `No Household Admin in "${resolvedHhName}" matches that login ID.`,
-        };
-      }
-      return {
-        ok: true,
-        member: matched,
-        householdId: resolvedHhId,
-        resolvedHouseholdName: resolvedHhName,
-      };
-    }
-
-    // Standard Member role within the named household (excludes System Admin)
-    const memberPool = workspaceMembers.filter(
-      (m) => !m.isAdmin && !isSystemAdminMember(m)
-    );
-    const matched = findMemberByIdentifier(memberPool, cleanId);
-    if (!matched) {
-      return {
-        ok: false,
-        error: `No member in "${resolvedHhName}" matches that login ID.`,
-      };
-    }
     return {
       ok: true,
-      member: matched,
-      householdId: resolvedHhId,
-      resolvedHouseholdName: resolvedHhName,
+      member: hit.member,
+      householdId: hit.householdId,
+      resolvedHouseholdName: hit.householdName || activeHouseholdName,
     };
+  };
+
+  const openAdminRecoveryPrompt = (type: 'username' | 'password') => {
+    setAuthError(null);
+    setAuthNotice(null);
+    const trimmedId = identifier.trim();
+    const matched = trimmedId ? lookupMemberEverywhere(trimmedId) : undefined;
+    onForgotPasswordClick?.({
+      identifier: trimmedId || undefined,
+      member: matched?.member,
+      stage: 'clicked',
+      householdId: matched?.householdId ?? headAdminInfo.householdId ?? primaryHouseholdId,
+      recoveryType: type,
+    });
+    setAdminEmailPrompt({
+      type,
+      requesterInput: trimmedId,
+      sentNotice: null,
+      copied: false,
+      sending: false,
+    });
+  };
+
+  const promptEmailDetails = useMemo(() => {
+    if (!adminEmailPrompt) return null;
+    return buildAdminRecoveryEmailDetails({
+      type: adminEmailPrompt.type,
+      householdName: activeHouseholdName,
+      adminName: headAdminInfo.name,
+      adminEmail: headAdminInfo.email,
+      requesterIdentifier: adminEmailPrompt.requesterInput,
+    });
+  }, [adminEmailPrompt, activeHouseholdName, headAdminInfo.name, headAdminInfo.email]);
+
+  const recordAdminPromptSubmission = (statusText: string) => {
+    if (!adminEmailPrompt) return;
+    const reqId = adminEmailPrompt.requesterInput.trim();
+    const matched = reqId ? lookupMemberEverywhere(reqId) : undefined;
+    onForgotPasswordClick?.({
+      identifier: reqId || headAdminInfo.email,
+      member: matched?.member,
+      stage: 'submitted',
+      householdId: matched?.householdId ?? headAdminInfo.householdId ?? primaryHouseholdId,
+      recoveryType: adminEmailPrompt.type,
+    });
+    setAdminEmailPrompt((prev) =>
+      prev
+        ? {
+            ...prev,
+            sentNotice: statusText,
+          }
+        : null
+    );
+  };
+
+  const handleDispatchAdminEmailAndNotification = async () => {
+    if (!adminEmailPrompt || !promptEmailDetails) return;
+    const reqId = adminEmailPrompt.requesterInput.trim();
+    const matched = reqId ? lookupMemberEverywhere(reqId) : undefined;
+
+    setAdminEmailPrompt((prev) => (prev ? { ...prev, sending: true, sentNotice: null } : null));
+    try {
+      onForgotPasswordClick?.({
+        identifier: reqId || headAdminInfo.email,
+        member: matched?.member,
+        stage: 'submitted',
+        householdId: matched?.householdId ?? headAdminInfo.householdId ?? primaryHouseholdId,
+        recoveryType: adminEmailPrompt.type,
+      });
+
+      if (isOnline) {
+        await sendEmailViaResend({
+          to: promptEmailDetails.toEmail,
+          subject: promptEmailDetails.subject,
+          text: promptEmailDetails.body,
+          html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;padding:20px;border:1px solid #e2e8f0;border-radius:10px;"><h2 style="margin-top:0;color:#134e4a;">${promptEmailDetails.subject}</h2><pre style="white-space:pre-wrap;font-family:inherit;color:#334155;">${promptEmailDetails.body.replace(/</g, '&lt;')}</pre></div>`,
+        });
+      }
+
+      setAdminEmailPrompt((prev) =>
+        prev
+          ? {
+              ...prev,
+              sending: false,
+              sentNotice: isOnline
+                ? `Request sent to ${headAdminInfo.name} (${headAdminInfo.email}) and delivered to their Household Admin inbox.`
+                : `Offline mode: request queued in ${headAdminInfo.name}'s inbox and will sync automatically when online. You can also tap "Send Email via Mail App" above.`,
+            }
+          : null
+      );
+    } catch {
+      setAdminEmailPrompt((prev) =>
+        prev
+          ? {
+              ...prev,
+              sending: false,
+              sentNotice: `Saved to ${headAdminInfo.name}'s in-app mailbox. Tap "Send Email via Mail App" to send directly from your email client.`,
+            }
+          : null
+      );
+    }
+  };
+
+  const handleCopyAdminEmail = async () => {
+    if (!promptEmailDetails || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(
+        `To: ${promptEmailDetails.toEmail}\nSubject: ${promptEmailDetails.subject}\n\n${promptEmailDetails.body}`
+      );
+      setAdminEmailPrompt((prev) => (prev ? { ...prev, copied: true } : null));
+      window.setTimeout(() => {
+        setAdminEmailPrompt((prev) => (prev ? { ...prev, copied: false } : null));
+      }, 2500);
+    } catch {
+      // Ignore clipboard failures
+    }
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -405,13 +400,13 @@ export function LoginView({
         return;
       }
       setAuthError(
-        'Your account does not have an active PIN yet. Ask your Household Admin to generate your first temporary PIN.'
+        'Your account does not have an active PIN yet. Ask your Household Admin (Head of Household) to generate your first temporary PIN.'
       );
       return;
     }
 
     if (!isValidPinFormat(pin)) {
-      setAuthError('Please enter your 4 to 6 digit numeric PIN.');
+      setAuthError('Please enter your 4 to 6 digit numeric Security PIN.');
       return;
     }
 
@@ -420,7 +415,7 @@ export function LoginView({
       const ok = await verifyMemberPin(matched, pin);
       if (!ok) {
         setAuthError(
-          'Incorrect PIN. Please try again or click "Forgot Password" to reset your PIN.'
+          'Incorrect Security PIN. Please try again or click "Forgot Password / Reset PIN".'
         );
         return;
       }
@@ -502,7 +497,9 @@ export function LoginView({
     setAuthError(null);
     const hit = lookupMemberEverywhere(forgotIdentifier);
     if (!hit) {
-      setAuthError('No registered member found with that email address or phone number.');
+      setAuthError(
+        'No registered member found with that email, phone number, name, or username.'
+      );
       setForgotTarget(null);
       return;
     }
@@ -532,12 +529,18 @@ export function LoginView({
       );
       return;
     }
+    if (!isOnline) {
+      setAuthError(
+        'You are offline. Verify your household details below to reset your PIN offline, or use the Email Household Admin prompt.'
+      );
+      return;
+    }
     setBusy(true);
     try {
       await sendPasswordResetOrMagicLinkEmail(
         emailToReset,
         hit?.member.name ?? 'Family Member',
-        hit?.householdName ?? (householdNameInput.trim() || householdName)
+        hit?.householdName ?? activeHouseholdName
       );
       setResetEmailSent(true);
       onForgotPasswordClick?.({
@@ -545,12 +548,13 @@ export function LoginView({
         member: hit?.member ?? forgotTarget?.member ?? undefined,
         stage: 'submitted',
         householdId: hit?.householdId ?? forgotTarget?.householdId,
+        recoveryType: 'password',
       });
       setAuthNotice(
-        `Secure password reset & magic link email successfully dispatched to ${emailToReset} via Resend API.`
+        `Password reset & magic link email dispatched to ${emailToReset}.`
       );
     } catch (err: any) {
-      setAuthError(err?.message ?? 'Failed to send password reset email via Resend API.');
+      setAuthError(err?.message ?? 'Failed to send password reset email.');
     } finally {
       setBusy(false);
     }
@@ -569,7 +573,7 @@ export function LoginView({
 
     if (!verified) {
       setAuthError(
-        'Verification details did not match our household directory. Check your details or ask Admin to issue a temporary PIN.'
+        'Verification details did not match our household directory. Check your details or email the Head of Household for a temporary PIN.'
       );
       return;
     }
@@ -601,7 +605,9 @@ export function LoginView({
       setIdentifier(loginId);
       setPin('');
       setAuthNotice(
-        `PIN reset successfully for ${forgotTarget.member.name}. You can now sign in with your new PIN.`
+        `PIN reset successfully for ${forgotTarget.member.name}. You can now sign in with your new Security PIN${
+          !isOnline ? ' (will sync automatically when online)' : ''
+        }.`
       );
       setForgotTarget(null);
       setMode('login');
@@ -653,7 +659,7 @@ export function LoginView({
       : '';
     return (
       <PasswordResetView
-        householdName={householdNameInput.trim() || householdName}
+        householdName={activeHouseholdName}
         initialEmail={candidateEmail}
         colorMode={colorMode}
         onToggleColorMode={onToggleColorMode}
@@ -666,7 +672,12 @@ export function LoginView({
             member: hit?.member ?? forgotTarget?.member ?? undefined,
             stage: 'submitted',
             householdId: hit?.householdId ?? forgotTarget?.householdId,
+            recoveryType: 'password',
           });
+        }}
+        onPromptEmailAdmin={() => {
+          setMode('login');
+          openAdminRecoveryPrompt('password');
         }}
       />
     );
@@ -675,17 +686,17 @@ export function LoginView({
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-50 via-teal-50/30 to-indigo-50/30 px-4 py-8 sm:px-6 lg:px-8 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900">
       <div className="mx-auto grid w-full max-w-5xl grid-cols-1 overflow-hidden rounded-2xl border border-slate-200 bg-white lg:grid-cols-12 dark:border-slate-800 dark:bg-slate-900">
-        {/* Left Welcome Column (Zero household names rendered before authentication) */}
+        {/* Left Welcome Column */}
         <section className="flex flex-col justify-between bg-gradient-to-b from-teal-900 via-teal-900 to-indigo-950 p-6 text-white sm:p-8 lg:col-span-5">
           <div>
             <div className="flex items-center gap-3">
               <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-white/15 font-display text-sm font-bold text-white border border-white/20">
-                HM
+                BH
               </span>
               <div>
-                <p className="text-xs font-medium text-teal-100">🔐 Protected Access</p>
+                <p className="text-xs font-medium text-teal-100">Household Portal</p>
                 <h1 className="font-display text-xl font-bold tracking-tight text-white">
-                  Home Management Hub
+                  {activeHouseholdName}
                 </h1>
               </div>
             </div>
@@ -694,7 +705,7 @@ export function LoginView({
               {!heroImgFailed ? (
                 <img
                   src={HERO_HOME_IMAGE}
-                  alt="Warm sunlit family living room"
+                  alt={`Warm sunlit family living room at ${activeHouseholdName}`}
                   referrerPolicy="no-referrer"
                   onError={() => setHeroImgFailed(true)}
                   className="h-44 w-full object-cover"
@@ -710,29 +721,45 @@ export function LoginView({
 
             <div className="mt-6 space-y-2 text-xs leading-relaxed text-teal-100">
               <p className="font-display text-sm font-semibold text-white">
-                Private Multi-Household Operations Portal
+                {activeHouseholdName} Operations Workspace
               </p>
               <p className="text-teal-100/85">
-                Select your role, enter your household name (for Members and Household Admins), and
-                sign in with your registered credentials and personal PIN. New households are
-                provisioned inside the authenticated System Admin portal.
+                Sign in with your Email, Phone Number, Name, or Username and your personal Security
+                PIN. Works online and offline with automatic real-time sync.
               </p>
             </div>
           </div>
 
           <p className="mt-8 border-t border-white/15 pt-4 text-[11px] text-teal-200/90">
-            Offline-Ready Household Workspace · Protected Member Access
+            {activeHouseholdName} · Offline-Ready Sync
           </p>
         </section>
 
         {/* Right Auth Panel */}
         <section className="relative flex flex-col justify-center p-6 sm:p-10 lg:col-span-7 dark:text-slate-100">
-          <div className="mb-4 flex items-center justify-end">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            {!isOnline ? (
+              <div
+                role="status"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-800 dark:text-amber-300"
+              >
+                <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Offline mode · Cached sign-in active
+                  {unsyncedChanges > 0 ? ` (${unsyncedChanges} pending sync)` : ''}
+                </span>
+              </div>
+            ) : (
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {activeHouseholdName}
+              </span>
+            )}
+
             <button
               type="button"
               onClick={onToggleColorMode}
               aria-label={colorMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
             >
               {colorMode === 'dark' ? (
                 <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
@@ -748,7 +775,7 @@ export function LoginView({
               <MemberAvatar member={invitedMember} size="md" />
               <div className="min-w-0">
                 <p className="text-xs font-bold text-emerald-950 dark:text-emerald-200">
-                  ✉️ Invitation Active for {invitedMember.name}
+                  Invitation Active for {invitedMember.name}
                 </p>
                 <p className="mt-0.5 text-xs text-emerald-900 dark:text-emerald-300">
                   Enter your temporary PIN to activate your account and create your personal PIN.
@@ -791,7 +818,7 @@ export function LoginView({
                     First-Run Security Setup
                   </p>
                   <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                    🛡️ Set Primary Admin PIN
+                    Set Primary Admin PIN
                   </h2>
                 </div>
               </div>
@@ -883,7 +910,7 @@ export function LoginView({
             </div>
           )}
 
-          {/* MODE 2: SINGLE UNIFIED SIGN IN */}
+          {/* MODE 2: STREAMLINED BASALIZA HUB SIGN IN */}
           {mode === 'login' && (
             <div>
               {sessionNotice && (
@@ -891,7 +918,7 @@ export function LoginView({
                   role="status"
                   className="mb-4 flex items-start justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200"
                 >
-                  <span>⏱️ {sessionNotice}</span>
+                  <span>{sessionNotice}</span>
                   {onClearSessionNotice && (
                     <button
                       type="button"
@@ -904,111 +931,23 @@ export function LoginView({
                 </div>
               )}
 
-              <div className="mb-4">
-                <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                  Sign In to Your Workspace
+              <div className="mb-5">
+                <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
+                  Sign In to {activeHouseholdName}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Choose your account type to continue.
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Enter your Email, Phone Number, Name, or Username along with your Security PIN.
                 </p>
               </div>
 
               <form onSubmit={handleLoginSubmit} className="space-y-4">
-                {/* 3 Role Check Buttons */}
-                <div>
-                  <span className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-2">
-                    Select Account Type
-                  </span>
-                  <div
-                    role="radiogroup"
-                    aria-label="Account Type"
-                    className="grid grid-cols-1 gap-2 sm:grid-cols-3"
-                  >
-                    {(
-                      [
-                        { id: 'member', label: 'Member', sub: 'Family / Staff' },
-                        { id: 'household-admin', label: 'Household Admin', sub: 'Household Owner' },
-                        { id: 'sysadmin', label: 'System Admin', sub: 'Platform Control' },
-                      ] as { id: LoginRoleOption; label: string; sub: string }[]
-                    ).map((opt) => {
-                      const selected = loginRole === opt.id;
-                      return (
-                        <label
-                          key={opt.id}
-                          className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors ${
-                            selected
-                              ? 'border-teal-800 bg-teal-50/70 text-teal-950 dark:border-teal-500 dark:bg-teal-950/50 dark:text-teal-100'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-900'
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name="login-role"
-                            value={opt.id}
-                            checked={selected}
-                            onChange={() => {
-                              setLoginRole(opt.id);
-                              setAuthError(null);
-                              setAuthNotice(null);
-                              if (opt.id === 'sysadmin') {
-                                setHouseholdNameInput('');
-                              }
-                            }}
-                            className="h-4 w-4 border-slate-300 text-teal-800 focus:ring-teal-700"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold leading-tight truncate">{opt.label}</p>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                              {opt.sub}
-                            </p>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Conditional Household Name Input (required for Member & Household Admin only) */}
-                {loginRole !== 'sysadmin' && (
-                  <div>
-                    <label
-                      htmlFor="login-household-name"
-                      className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5"
-                    >
-                      Household Name *
-                    </label>
-                    <div className="relative">
-                      <Home
-                        className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                        aria-hidden="true"
-                      />
-                      <input
-                        id="login-household-name"
-                        type="text"
-                        required
-                        value={householdNameInput}
-                        onChange={(e) => {
-                          setHouseholdNameInput(e.target.value);
-                          if (authError) setAuthError(null);
-                        }}
-                        placeholder="Enter exact household name"
-                        className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-3 pl-10 pr-4 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-800 focus:outline-none shadow-sm"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Registered Identifier */}
+                {/* Field 1: Email, Phone Number, Name, or Username */}
                 <div>
                   <label
                     htmlFor="login-identifier"
-                    className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                   >
-                    {loginRole === 'sysadmin'
-                      ? 'System Admin Email or Username *'
-                      : loginRole === 'household-admin'
-                      ? 'Household Admin Email, Username, or Name *'
-                      : 'Email, Phone Number, Name, or Username *'}
+                    Email, Phone Number, Name, or Username
                   </label>
                   <div className="relative">
                     <Mail
@@ -1025,23 +964,19 @@ export function LoginView({
                         setIdentifier(e.target.value);
                         if (authError) setAuthError(null);
                       }}
-                      placeholder={
-                        loginRole === 'sysadmin'
-                          ? 'Enter system admin email or username'
-                          : 'Enter your registered email, phone, or username'
-                      }
+                      placeholder="Enter email, phone number, full name, or username"
                       className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-3 pl-10 pr-4 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-800 focus:outline-none shadow-sm"
                     />
                   </div>
                 </div>
 
-                {/* Security PIN */}
+                {/* Field 2: Security PIN */}
                 <div>
                   <label
                     htmlFor="login-pin"
-                    className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
                   >
-                    Security PIN (4–6 Digits) *
+                    Security PIN (4–6 Digits)
                   </label>
                   <div className="relative">
                     <Lock
@@ -1082,17 +1017,17 @@ export function LoginView({
                   <button
                     type="submit"
                     disabled={busy}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-950 hover:bg-blue-900 dark:bg-slate-800 dark:hover:bg-slate-700 px-5 py-3.5 text-sm font-semibold text-white shadow-md disabled:opacity-50 transition-colors"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal-900 hover:bg-teal-800 dark:bg-teal-700 dark:hover:bg-teal-600 px-5 py-3.5 text-sm font-semibold text-white shadow-sm disabled:opacity-50 transition-colors whitespace-nowrap"
                   >
-                    <UserCheck className="h-4 w-4 text-teal-300" aria-hidden="true" />
-                    <span>{busy ? 'Signing In...' : 'Sign In to Hub →'}</span>
+                    <UserCheck className="h-4 w-4 text-teal-200" aria-hidden="true" />
+                    <span>{busy ? 'Signing In...' : `Sign In to ${activeHouseholdName} →`}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={handleBiometricSignIn}
                     disabled={busy}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-900 px-5 py-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-sm transition-colors"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-900 px-5 py-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-sm transition-colors whitespace-nowrap"
                   >
                     <Fingerprint
                       className="h-4 w-4 text-teal-700 dark:text-teal-400"
@@ -1103,29 +1038,27 @@ export function LoginView({
                 </div>
               </form>
 
-              <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+              {/* Forgot Username & Forgot Password / Reset PIN buttons */}
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100 dark:border-slate-800 text-xs">
                 <button
                   type="button"
-                  onClick={() => {
-                    setAuthError(null);
-                    setAuthNotice(null);
-                    setForgotIdentifier(identifier.trim());
-                    setForgotTarget(null);
-                    onForgotPasswordClick?.({
-                      identifier: identifier.trim() || undefined,
-                      stage: 'clicked',
-                    });
-                    setMode('password-reset');
-                  }}
-                  className="font-semibold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 hover:underline"
+                  onClick={() => openAdminRecoveryPrompt('username')}
+                  className="font-semibold text-teal-800 hover:text-teal-950 dark:text-teal-300 dark:hover:text-teal-200 hover:underline whitespace-nowrap shrink-0"
                 >
-                  Forgot Password / Reset PIN
+                  Forgot Username?
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAdminRecoveryPrompt('password')}
+                  className="font-semibold text-indigo-700 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300 hover:underline whitespace-nowrap shrink-0"
+                >
+                  Forgot Password / Reset PIN?
                 </button>
               </div>
             </div>
           )}
 
-          {/* MODE 3: FORGOT PASSWORD / RESET PIN */}
+          {/* MODE 3: SELF-SERVICE PIN / PASSWORD RESET */}
           {mode === 'forgot' && (
             <div>
               <button
@@ -1149,7 +1082,7 @@ export function LoginView({
                     Self-Service PIN Recovery
                   </p>
                   <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                    🔄 Reset Your Member PIN
+                    Reset Your Member PIN
                   </h2>
                 </div>
               </div>
@@ -1161,7 +1094,7 @@ export function LoginView({
                       htmlFor="forgot-identifier"
                       className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
-                      Registered Email Address or Phone Number
+                      Registered Email, Phone Number, Name, or Username
                     </label>
                     <input
                       id="forgot-identifier"
@@ -1169,7 +1102,7 @@ export function LoginView({
                       required
                       value={forgotIdentifier}
                       onChange={(e) => setForgotIdentifier(e.target.value)}
-                      placeholder="Enter your email or phone number"
+                      placeholder="Enter your email, phone, name, or username"
                       className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                     />
                   </div>
@@ -1178,7 +1111,7 @@ export function LoginView({
                       type="submit"
                       className="inline-flex w-full items-center justify-center rounded-lg bg-indigo-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-800 transition-colors"
                     >
-                      Find Registered Account
+                      Verify Identity & Reset PIN {isOnline ? '' : '(Works Offline)'}
                     </button>
                     <button
                       type="button"
@@ -1189,28 +1122,19 @@ export function LoginView({
                       <Mail className="h-4 w-4" aria-hidden="true" />
                       <span>
                         {busy
-                          ? 'Sending Firebase Reset Email...'
+                          ? 'Sending Reset Email...'
                           : resetEmailSent
-                          ? 'Resend Firebase Password Reset Email'
-                          : 'Send Firebase Password Reset Email'}
+                          ? 'Resend Password Reset Email'
+                          : 'Send Password Reset Email'}
                       </span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        const hit = lookupMemberEverywhere(forgotIdentifier);
-                        onForgotPasswordClick?.({
-                          identifier: forgotIdentifier.trim() || undefined,
-                          member: hit?.member ?? undefined,
-                          stage: 'clicked',
-                          householdId: hit?.householdId,
-                        });
-                        setMode('password-reset');
-                      }}
+                      onClick={() => openAdminRecoveryPrompt('password')}
                       className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
                     >
-                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Open Dedicated Password Reset Screen</span>
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Email Household Admin ({headAdminInfo.name})</span>
                     </button>
                   </div>
                 </form>
@@ -1366,7 +1290,7 @@ export function LoginView({
                     Temporary PIN Upgrade Recommended
                   </p>
                   <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-                    🔑 Welcome, {tempTarget.member.name}
+                    Welcome, {tempTarget.member.name}
                   </h2>
                 </div>
               </div>
@@ -1450,6 +1374,201 @@ export function LoginView({
           )}
         </section>
       </div>
+
+      {/* Automatic Prompt: Email Household Admin (Head of Household) for Forgot Username or Forgot Password */}
+      {adminEmailPrompt && promptEmailDetails && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-recovery-prompt-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-900 text-white shrink-0">
+                  <Mail className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-teal-800 dark:text-teal-300">
+                    {activeHouseholdName} · Household Admin Support
+                  </p>
+                  <h3
+                    id="admin-recovery-prompt-title"
+                    className="font-display text-lg font-bold text-slate-900 dark:text-slate-100"
+                  >
+                    {adminEmailPrompt.type === 'username'
+                      ? 'Email Head of Household for Username'
+                      : 'Email Head of Household for Password / PIN'}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminEmailPrompt(null)}
+                aria-label="Close recovery prompt"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              {adminEmailPrompt.type === 'username'
+                ? 'Send an email directly to the Household Admin (Head of Household) to retrieve your registered username or login ID.'
+                : 'Send an email to the Household Admin (Head of Household) to request a temporary PIN or password reset assistance.'}
+            </p>
+
+            <div className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-500 dark:text-slate-400">
+                  Recipient (Head of Household)
+                </span>
+                <span className="font-medium text-slate-900 dark:text-slate-100">
+                  {headAdminInfo.name} · {headAdminInfo.email}
+                </span>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="recovery-requester-input"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                >
+                  Your Name, Phone, or Email (helps Head of Household identify you)
+                </label>
+                <input
+                  id="recovery-requester-input"
+                  type="text"
+                  value={adminEmailPrompt.requesterInput}
+                  onChange={(e) =>
+                    setAdminEmailPrompt((prev) =>
+                      prev ? { ...prev, requesterInput: e.target.value, sentNotice: null } : null
+                    )
+                  }
+                  placeholder="Enter your name, phone number, or email"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="border-t border-slate-200 pt-3 text-xs dark:border-slate-800">
+                <p className="font-semibold text-slate-700 dark:text-slate-300">
+                  Subject: <span className="font-normal">{promptEmailDetails.subject}</span>
+                </p>
+                <pre className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-2.5 font-sans text-[11px] leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                  {promptEmailDetails.body}
+                </pre>
+              </div>
+            </div>
+
+            {adminEmailPrompt.sentNotice && (
+              <div
+                role="status"
+                className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-950 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200"
+              >
+                <CheckCircle2
+                  className="mt-0.5 h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{adminEmailPrompt.sentNotice}</span>
+              </div>
+            )}
+
+            <div className="mt-5 space-y-2.5">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {promptEmailDetails.mailtoHref && (
+                  <a
+                    href={promptEmailDetails.mailtoHref}
+                    onClick={() =>
+                      recordAdminPromptSubmission(
+                        `Opened email draft to ${headAdminInfo.name} (${headAdminInfo.email}) and alerted them in-app.`
+                      )
+                    }
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-teal-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-teal-800 transition-colors whitespace-nowrap"
+                  >
+                    <Mail className="h-4 w-4" aria-hidden="true" />
+                    <span>Send Email via Mail App</span>
+                  </a>
+                )}
+
+                {promptEmailDetails.gmailHref && (
+                  <a
+                    href={promptEmailDetails.gmailHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() =>
+                      recordAdminPromptSubmission(
+                        `Opened Gmail compose to ${headAdminInfo.name} (${headAdminInfo.email}) and alerted them in-app.`
+                      )
+                    }
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Compose in Gmail</span>
+                  </a>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  disabled={adminEmailPrompt.sending}
+                  onClick={() => void handleDispatchAdminEmailAndNotification()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50/70 px-4 py-2.5 text-xs font-semibold text-indigo-900 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200 dark:hover:bg-indigo-900/60 transition-colors whitespace-nowrap"
+                >
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {adminEmailPrompt.sending
+                      ? 'Sending Request...'
+                      : 'Send In-App & Email Alert'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAdminEmail()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+                >
+                  {adminEmailPrompt.copied ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{adminEmailPrompt.copied ? 'Message Copied' : 'Copy Email Message'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
+              {adminEmailPrompt.type === 'password' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotIdentifier(adminEmailPrompt.requesterInput.trim());
+                    setForgotTarget(null);
+                    setAdminEmailPrompt(null);
+                    setMode('forgot');
+                  }}
+                  className="font-semibold text-indigo-700 hover:underline dark:text-indigo-300"
+                >
+                  Or continue to Self-Service PIN / Password Reset →
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Your Head of Household can view & reply via Directory or Email.
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setAdminEmailPrompt(null)}
+                className="font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

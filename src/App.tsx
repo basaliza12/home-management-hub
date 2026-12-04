@@ -68,9 +68,11 @@ import { upsertDeviceSyncRecord } from './utils/deviceSync';
 import {
   createNewHouseholdWorkspace,
   ensureSystemAdminInStore,
+  findHeadOfHouseholdAdmin,
   findHouseholdForMemberOrInvite,
   findSystemAdminInStore,
   getHouseholdAssignedAdmin,
+  hasCachedOfflineMultiStore,
   isAdminIdentifierAvailable,
   loadMultiHouseholdStore,
   saveMultiHouseholdStore,
@@ -91,6 +93,7 @@ import {
   BillEntry,
   ColorMode,
   CurrencyCode,
+  CustomBillCategory,
   ExpenseEntry,
   FamilyAnnouncement,
   FamilyEvent,
@@ -122,10 +125,15 @@ import {
   TaskStatus,
 } from './types/hub';
 import {
+  addDaysToLocalDateKey,
   forceTriggerRecurringCycles,
+  formatDueDateForMonth,
+  formatMoney,
   PRIMARY_HOUSEHOLD_ID,
+  resolveBillResponsibleMember,
   syncApprovedRequestsToShoppingList,
   syncRecurringCycles,
+  toLocalDateKey,
   toMonthKey,
   upsertApprovedRequestInShoppingList,
 } from './utils/storage';
@@ -182,6 +190,7 @@ export default function App() {
   }, []);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [globalSearch, setGlobalSearch] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [authenticatedMemberId, setAuthenticatedMemberId] = useState<string | null>(null);
   const authenticatedMemberIdRef = useRef<string | null>(authenticatedMemberId);
@@ -199,13 +208,20 @@ export default function App() {
   const errorTimersRef = useRef<Record<string, number>>({});
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
-  const [supabaseSyncReady, setSupabaseSyncReady] = useState(() => !isSupabaseConfigured());
+  const [supabaseSyncReady, setSupabaseSyncReady] = useState(
+    () =>
+      !isSupabaseConfigured() ||
+      (typeof navigator !== 'undefined' && !navigator.onLine) ||
+      hasCachedOfflineMultiStore()
+  );
   const supabaseBootstrappedRef = useRef<boolean>(!isSupabaseConfigured());
   const lastSyncedStoreRef = useRef<MultiHouseholdStore | null>(null);
   const skipNextSupabasePushRef = useRef<MultiHouseholdStore | null>(null);
   const supabaseSyncTimerRef = useRef<number | null>(null);
   const supabaseInFlightRef = useRef(false);
   const supabasePendingFlushRef = useRef(false);
+  const unsyncedChangesRef = useRef(0);
+  const markLocalChangesSyncedRef = useRef<() => string>(() => new Date().toISOString());
   const wasOnlineRef = useRef<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -247,7 +263,11 @@ export default function App() {
     setDeviceName,
     platformLabel,
     markLocalChangesSynced,
-  } = useOfflineSync(state, handleExternalStateSync);
+  } = useOfflineSync(state, handleExternalStateSync, {
+    deferOnlineClear: isSupabaseConfigured(),
+  });
+  unsyncedChangesRef.current = unsyncedChanges;
+  markLocalChangesSyncedRef.current = markLocalChangesSynced;
 
   const activeMemberId =
     authenticatedMemberId ??
@@ -372,7 +392,9 @@ export default function App() {
   }, [colorMode]);
 
   const badges = useMemo(() => {
-    const currentMonthKey = toMonthKey(new Date());
+    const now = new Date();
+    const currentMonthKey = toMonthKey(now);
+    const todayKey = toLocalDateKey(now);
     const viewerId = activeMember?.id ?? activeMemberId;
     const isAdminViewer = Boolean(activeMember?.isAdmin);
     return {
@@ -387,7 +409,9 @@ export default function App() {
         (r) => r.status !== 'Purchased' && r.status !== 'Closed'
       ).length,
       pendingBills: state.bills.filter(
-        (b) => b.dueDate.startsWith(currentMonthKey) && b.status !== 'Paid'
+        (b) =>
+          b.status !== 'Paid' &&
+          (b.dueDate.startsWith(currentMonthKey) || b.dueDate < todayKey)
       ).length,
       openTasks: state.tasks.filter((t) => t.status !== 'Done').length,
       lowStock: state.inventory.filter((i) => i.quantity <= i.minThreshold).length,
@@ -438,7 +462,7 @@ export default function App() {
 
   const flushStoreToSupabase = useCallback(
     async (targetStore: MultiHouseholdStore) => {
-      if (!isSupabaseConfigured() || !supabaseBootstrappedRef.current) return;
+      if (!isSupabaseConfigured()) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         supabasePendingFlushRef.current = true;
         return;
@@ -451,11 +475,22 @@ export default function App() {
       try {
         await persistMultiHouseholdStoreToSupabase(targetStore, lastSyncedStoreRef.current);
         lastSyncedStoreRef.current = targetStore;
+        supabaseBootstrappedRef.current = true;
+        supabasePendingFlushRef.current = false;
+        if (unsyncedChangesRef.current > 0) {
+          markLocalChangesSyncedRef.current();
+        }
       } catch (err) {
-        reportError(err, { context: 'household-record' });
+        supabasePendingFlushRef.current = true;
+        if (typeof navigator !== 'undefined' && navigator.onLine) {
+          reportError(err, { context: 'household-record' });
+        }
       } finally {
         supabaseInFlightRef.current = false;
-        if (supabasePendingFlushRef.current) {
+        if (
+          supabasePendingFlushRef.current &&
+          (typeof navigator === 'undefined' || navigator.onLine)
+        ) {
           supabasePendingFlushRef.current = false;
           void flushStoreToSupabase(multiStoreRef.current);
         }
@@ -464,9 +499,18 @@ export default function App() {
     [reportError]
   );
 
-  // Bootstrap initial store from Supabase & subscribe to real-time cross-device updates
+  // Non-blocking boot safety timeout so login screen is never trapped on slow networks
   useEffect(() => {
-    if (!isSupabaseConfigured()) return;
+    if (supabaseSyncReady) return;
+    const timer = window.setTimeout(() => {
+      setSupabaseSyncReady(true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [supabaseSyncReady]);
+
+  // Bootstrap initial store from Supabase & subscribe to real-time updates whenever online
+  useEffect(() => {
+    if (!isSupabaseConfigured() || !isOnline) return;
 
     let active = true;
 
@@ -522,21 +566,43 @@ export default function App() {
       });
     };
 
-    void fetchMultiHouseholdStoreFromSupabase(
-      multiStoreRef.current,
-      activeHouseholdIdRef.current
-    )
-      .then(({ store: fetchedStore }) => {
+    const runConnectSync = async () => {
+      const hasOfflineEdits =
+        supabasePendingFlushRef.current || unsyncedChangesRef.current > 0;
+
+      if (hasOfflineEdits) {
+        await flushStoreToSupabase(multiStoreRef.current);
+        if (active) {
+          setSupabaseSyncReady(true);
+        }
+        return;
+      }
+
+      try {
+        const { store: fetchedStore } = await fetchMultiHouseholdStoreFromSupabase(
+          multiStoreRef.current,
+          activeHouseholdIdRef.current
+        );
         if (!active) return;
-        applyRemoteStore(fetchedStore);
-        supabaseBootstrappedRef.current = true;
+
+        // If user edited locally while fetch was in flight, flush local edits instead of overwriting
+        if (supabasePendingFlushRef.current || unsyncedChangesRef.current > 0) {
+          await flushStoreToSupabase(multiStoreRef.current);
+        } else {
+          applyRemoteStore(fetchedStore);
+          supabaseBootstrappedRef.current = true;
+        }
         setSupabaseSyncReady(true);
-      })
-      .catch((err) => {
+      } catch (err) {
         if (!active) return;
-        reportError(err, { context: 'household-record' });
+        if (typeof navigator !== 'undefined' && navigator.onLine) {
+          reportError(err, { context: 'household-record' });
+        }
         setSupabaseSyncReady(true);
-      });
+      }
+    };
+
+    void runConnectSync();
 
     const unsubscribe = subscribeToSupabaseRealtime({
       onMemberChanged: (eventType, memberRow, oldId) => {
@@ -615,13 +681,22 @@ export default function App() {
         });
       },
       onDatabaseChanged: () => {
-        if (!active || !supabaseBootstrappedRef.current) return;
+        if (
+          !active ||
+          !supabaseBootstrappedRef.current ||
+          supabasePendingFlushRef.current ||
+          unsyncedChangesRef.current > 0
+        ) {
+          return;
+        }
         void fetchMultiHouseholdStoreFromSupabase(
           multiStoreRef.current,
           activeHouseholdIdRef.current
         )
           .then(({ store: freshStore }) => {
-            if (!active) return;
+            if (!active || supabasePendingFlushRef.current || unsyncedChangesRef.current > 0) {
+              return;
+            }
             applyRemoteStore(freshStore);
           })
           .catch(() => {});
@@ -632,17 +707,22 @@ export default function App() {
       active = false;
       unsubscribe();
     };
-  }, [reportError]);
+  }, [isOnline, reportError, flushStoreToSupabase]);
 
   // Debounced diff-sync of multiStore changes to Supabase
   useEffect(() => {
-    if (!isSupabaseConfigured() || !supabaseBootstrappedRef.current) return;
+    if (!isSupabaseConfigured()) return;
     if (skipNextSupabasePushRef.current === multiStore) {
       skipNextSupabasePushRef.current = null;
       return;
     }
 
     if (!isOnline) {
+      supabasePendingFlushRef.current = true;
+      return;
+    }
+
+    if (!supabaseBootstrappedRef.current) {
       supabasePendingFlushRef.current = true;
       return;
     }
@@ -664,14 +744,28 @@ export default function App() {
     };
   }, [multiStore, isOnline, flushStoreToSupabase]);
 
-  // Flush queued local edits & refresh from Supabase when connectivity returns
+  // Flush queued offline edits & re-sync presence when connectivity returns
   useEffect(() => {
     const prevOnline = wasOnlineRef.current;
     wasOnlineRef.current = isOnline;
-    if (!prevOnline && isOnline && isSupabaseConfigured() && supabaseBootstrappedRef.current) {
-      if (supabasePendingFlushRef.current || unsyncedChanges > 0) {
-        supabasePendingFlushRef.current = false;
+    if (!prevOnline && isOnline) {
+      if (isSupabaseConfigured() && (supabasePendingFlushRef.current || unsyncedChanges > 0)) {
         void flushStoreToSupabase(multiStoreRef.current);
+      }
+      const authId = authenticatedMemberIdRef.current;
+      if (authId) {
+        const nowIso = new Date().toISOString();
+        if (auth.currentUser) {
+          void syncMemberPresenceToFirestore(
+            authId,
+            true,
+            nowIso,
+            activeHouseholdIdRef.current
+          ).catch(() => {});
+        }
+        if (isSupabaseConfigured()) {
+          void syncMemberPresenceToSupabase(authId, true, nowIso).catch(() => {});
+        }
       }
     }
   }, [isOnline, unsyncedChanges, flushStoreToSupabase]);
@@ -868,6 +962,27 @@ export default function App() {
     }
   }, [reportError]);
 
+  const toastDispatchedIdsRef = useRef<Set<string>>(new Set());
+  const dispatchedBillReminderKeysRef = useRef<Set<string>>(new Set());
+  const [reminderDayKey, setReminderDayKey] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+
+  useEffect(() => {
+    const syncDayKey = () => {
+      const d = new Date();
+      const next = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      setReminderDayKey((prev) => (prev === next ? prev : next));
+    };
+    const intervalId = window.setInterval(syncDayKey, 60_000);
+    window.addEventListener('focus', syncDayKey);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', syncDayKey);
+    };
+  }, []);
+
   const pushNotification = useCallback(
     (
       input: Omit<MemberNotification, 'id' | 'readByMemberIds' | 'createdAt'>,
@@ -879,6 +994,8 @@ export default function App() {
         createdAt: new Date().toISOString(),
         readByMemberIds: [],
       };
+
+      toastDispatchedIdsRef.current.add(notification.id);
 
       setState((prev) => {
         if (
@@ -916,7 +1033,7 @@ export default function App() {
         toastTimersRef.current[notification.id] = timerId;
       }
     },
-    [activeMember, authenticatedMemberId]
+    [activeMember, authenticatedMemberId, setState]
   );
 
   useEffect(() => {
@@ -928,11 +1045,98 @@ export default function App() {
     };
   }, []);
 
+  // Surface newly synced unread 3-day bill reminders addressed to the signed-in member as in-app push toasts
+  useEffect(() => {
+    if (!authenticatedMemberId || !activeMember) return;
+    const unreadBillReminders = state.notifications.filter(
+      (n) =>
+        n.category === 'bill' &&
+        Boolean(n.dedupeKey?.startsWith('bill-remind-me-3d-')) &&
+        !n.readByMemberIds.includes(activeMember.id) &&
+        !toastDispatchedIdsRef.current.has(n.id) &&
+        isNotificationVisibleToMember(n, activeMember)
+    );
+    if (unreadBillReminders.length === 0) return;
+
+    const prefs = getEffectiveNotificationPrefs(activeMember);
+    unreadBillReminders.forEach((n, idx) => {
+      toastDispatchedIdsRef.current.add(n.id);
+      if (idx > 1) return;
+      if (prefs.browserPush) {
+        void sendBrowserNotification(n.title, n.message, n.dedupeKey ?? n.id);
+      }
+      setToastNotifications((prev) =>
+        prev.some((t) => t.id === n.id) ? prev : [n, ...prev].slice(0, 3)
+      );
+      const timerId = window.setTimeout(() => {
+        setToastNotifications((prev) => prev.filter((t) => t.id !== n.id));
+        delete toastTimersRef.current[n.id];
+      }, 6500);
+      toastTimersRef.current[n.id] = timerId;
+    });
+  }, [authenticatedMemberId, activeMember, state.notifications]);
+
+  // "Remind Me" bill due notifications: send in-app push notification 3 days before due date to person responsible
+  useEffect(() => {
+    if (!authenticatedMemberId) return;
+    const todayMs = new Date(`${reminderDayKey}T00:00:00`).getTime();
+    if (!Number.isFinite(todayMs)) return;
+
+    state.bills
+      .filter((b) => Boolean(b.remindMe) && b.status !== 'Paid')
+      .forEach((bill) => {
+        const dueMs = new Date(`${bill.dueDate}T00:00:00`).getTime();
+        if (!Number.isFinite(dueMs)) return;
+        const diffDays = Math.round((dueMs - todayMs) / (1000 * 60 * 60 * 24));
+        if (diffDays < 0 || diffDays > 3) return;
+
+        const dedupeKey = `bill-remind-me-3d-${bill.id}-${bill.dueDate}`;
+        if (
+          dispatchedBillReminderKeysRef.current.has(dedupeKey) ||
+          state.notifications.some((n) => n.dedupeKey === dedupeKey)
+        ) {
+          return;
+        }
+        dispatchedBillReminderKeysRef.current.add(dedupeKey);
+
+        const responsible = resolveBillResponsibleMember(bill, state.familyMembers);
+        const remaining = Math.max(0, bill.amountDue - bill.amountPaid);
+        const duePhrase =
+          diffDays === 0
+            ? 'is due today'
+            : diffDays === 1
+            ? 'is due tomorrow'
+            : `is due in ${diffDays} days`;
+
+        pushNotification({
+          category: 'bill',
+          title:
+            diffDays === 3
+              ? `3-Day Bill Reminder: ${bill.title}`
+              : diffDays === 0
+              ? `Bill Due Today: ${bill.title}`
+              : `Upcoming Bill Reminder: ${bill.title}`,
+          message: `${bill.title} (${bill.category}) · ${formatMoney(remaining, state.preferences.currency)} ${duePhrase} (${bill.dueDate}). Responsible: ${responsible?.name ?? bill.requestedBy ?? 'Household Member'}.`,
+          targetTab: 'bills',
+          recipientMemberIds: responsible ? [responsible.id] : 'all',
+          actorName: 'Bill Reminder',
+          dedupeKey,
+        });
+      });
+  }, [
+    authenticatedMemberId,
+    reminderDayKey,
+    state.bills,
+    state.familyMembers,
+    state.notifications,
+    state.preferences.currency,
+    pushNotification,
+  ]);
+
   // Generate daily reminders for bills due soon, today's events/birthdays, and low stock items
   useEffect(() => {
     if (!authenticatedMemberId) return;
-    const today = new Date();
-    const todayKey = today.toISOString().slice(0, 10);
+    const todayKey = reminderDayKey;
     const todayMs = new Date(`${todayKey}T00:00:00`).getTime();
 
     const pendingReminders: Omit<MemberNotification, 'id' | 'readByMemberIds' | 'createdAt'>[] =
@@ -943,6 +1147,9 @@ export default function App() {
       .forEach((bill) => {
         const dueMs = new Date(`${bill.dueDate}T00:00:00`).getTime();
         const diffDays = Math.round((dueMs - todayMs) / (1000 * 60 * 60 * 24));
+        if (bill.remindMe && diffDays >= 0 && diffDays <= 3) {
+          return;
+        }
         if (diffDays <= 2) {
           const whenLabel =
             diffDays < 0
@@ -1017,7 +1224,7 @@ export default function App() {
     });
     // Intentionally triggers once per sign-in session on authenticatedMemberId change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authenticatedMemberId]);
+  }, [authenticatedMemberId, reminderDayKey]);
 
   // Automated notification system: flag category spending exceeding 80% of monthly budget
   const budgetAlertSessionRef = useRef<string | null>(null);
@@ -2689,7 +2896,12 @@ export default function App() {
         };
       }
       saveMultiHouseholdStore({ ...store, households: nextHouseholds });
-      if (isSupabaseConfigured() && supabaseUrl && supabaseAnonKey) {
+      if (
+        isSupabaseConfigured() &&
+        supabaseUrl &&
+        supabaseAnonKey &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
         void fetch(
           `${supabaseUrl}/rest/v1/household_members?id=eq.${encodeURIComponent(leavingId)}`,
           {
@@ -2745,6 +2957,7 @@ export default function App() {
       member?: FamilyMember;
       stage?: 'clicked' | 'submitted';
       householdId?: string;
+      recoveryType?: 'username' | 'password';
     }) => {
       const targetHhId =
         info.householdId && multiStoreRef.current.households[info.householdId]
@@ -2758,9 +2971,18 @@ export default function App() {
         info.member ??
         (cleanId ? findMemberByIdentifier(targetMembers, cleanId) : undefined);
 
+      const headAdminInfo = findHeadOfHouseholdAdmin(
+        targetMembers,
+        multiStoreRef.current.households
+      );
       const adminMembers = targetMembers.filter((m) => m.isAdmin || isSystemAdminMember(m));
-      const adminIds =
-        adminMembers.length > 0 ? adminMembers.map((m) => m.id) : ['mem-admin'];
+      const adminIds = Array.from(
+        new Set([
+          ...(headAdminInfo.admin ? [headAdminInfo.admin.id] : []),
+          ...adminMembers.map((m) => m.id),
+          ...(adminMembers.length === 0 ? ['mem-admin'] : []),
+        ])
+      );
 
       const actorDisplay = matchedMember
         ? `${matchedMember.name}${
@@ -2774,27 +2996,67 @@ export default function App() {
         ? cleanId
         : 'A household member';
 
+      const isUsernameRecovery = info.recoveryType === 'username';
       const isSubmitted = info.stage === 'submitted';
+
       const notificationPayload: Omit<MemberNotification, 'id' | 'readByMemberIds' | 'createdAt'> = {
         category: 'security',
-        title: isSubmitted
-          ? `🔑 Password Reset Requested${matchedMember ? `: ${matchedMember.name}` : ''}`
+        title: isUsernameRecovery
+          ? isSubmitted
+            ? `🔎 Username Recovery Email Prepared${matchedMember ? `: ${matchedMember.name}` : ''}`
+            : `🔎 Forgot Username Clicked${matchedMember ? `: ${matchedMember.name}` : ''}`
+          : isSubmitted
+          ? `🔑 Password / PIN Reset Requested${matchedMember ? `: ${matchedMember.name}` : ''}`
           : `🔑 Forgot Password Clicked${matchedMember ? `: ${matchedMember.name}` : ''}`,
-        message: isSubmitted
-          ? `${actorDisplay} requested a password reset email. Review their account in Family Directory if they need a temporary PIN.`
-          : `${actorDisplay} clicked "Forgot Password" on the sign-in screen and may need assistance or a temporary PIN.`,
+        message: isUsernameRecovery
+          ? isSubmitted
+            ? `${actorDisplay} triggered an email prompt to ${headAdminInfo.name} (${headAdminInfo.email}) to recover their username/login ID.`
+            : `${actorDisplay} clicked "Forgot Username" on the sign-in screen and was prompted to email Head of Household (${headAdminInfo.name}).`
+          : isSubmitted
+          ? `${actorDisplay} triggered a password/PIN reset request to ${headAdminInfo.name} (${headAdminInfo.email}). Review their account in Family Directory if they need a temporary PIN.`
+          : `${actorDisplay} clicked "Forgot Password / Reset PIN" on the sign-in screen and was prompted to email Head of Household (${headAdminInfo.name}).`,
         targetTab: 'family',
         recipientMemberIds: adminIds,
         actorMemberId: matchedMember?.id,
         actorName: matchedMember?.name ?? (cleanId || 'Member'),
       };
 
+      const nowIso = new Date().toISOString();
+      const recoveryInboxMessage: MailboxMessage | null = isSubmitted
+        ? {
+            id: `msg-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            householdId: targetHhId,
+            householdName: targetWs?.state.preferences.householdName || 'Basaliza Hub',
+            fromMemberId: matchedMember?.id ?? 'guest-recovery',
+            fromName: matchedMember?.name ?? (cleanId || 'Basaliza Hub Member'),
+            toMemberId: headAdminInfo.admin?.id ?? adminIds[0],
+            toName: headAdminInfo.name,
+            toEmail: headAdminInfo.email,
+            deliveryChannel: 'In-App',
+            subject: isUsernameRecovery
+              ? `Basaliza Hub — Forgot Username Request (${actorDisplay})`
+              : `Basaliza Hub — Password / PIN Reset Request (${actorDisplay})`,
+            body: isUsernameRecovery
+              ? `${actorDisplay} requested assistance recovering their registered username/login ID.\n\nPlease verify their identity and share their login username or email via Family Directory.`
+              : `${actorDisplay} requested assistance resetting their Security PIN / password.\n\nPlease issue a temporary 4–6 digit PIN in Family Directory if needed.`,
+            tag: 'Family',
+            sentAt: nowIso,
+            read: false,
+            starred: true,
+          }
+        : null;
+
       if (targetHhId === activeHouseholdIdRef.current) {
         pushNotification(notificationPayload);
+        if (recoveryInboxMessage) {
+          setState((prev) => ({
+            ...prev,
+            messages: [recoveryInboxMessage, ...prev.messages],
+          }));
+        }
         return;
       }
 
-      const nowIso = new Date().toISOString();
       const notification: MemberNotification = {
         ...notificationPayload,
         id: `ntf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2813,6 +3075,9 @@ export default function App() {
               state: {
                 ...ws.state,
                 notifications: [notification, ...ws.state.notifications].slice(0, 120),
+                messages: recoveryInboxMessage
+                  ? [recoveryInboxMessage, ...ws.state.messages]
+                  : ws.state.messages,
               },
               updatedAt: nowIso,
             },
@@ -2820,7 +3085,7 @@ export default function App() {
         };
       });
     },
-    [state.familyMembers, pushNotification]
+    [state.familyMembers, pushNotification, setState]
   );
 
   // Mailbox CRUD (strictly internal: same-household members <-> each other OR System Administrator)
@@ -2888,6 +3153,156 @@ export default function App() {
     }
     return aggregated.sort((a, b) => b.sentAt.localeCompare(a.sentAt));
   }, [isSysAdmin, state.messages, activeMember?.id, sysAdminResolution?.member.id, multiStore.households]);
+
+  const searchSummary = useMemo(() => {
+    const gq = globalSearch.trim().toLowerCase();
+    if (!gq) return [] as { tab: ActiveTab; label: string; count: number }[];
+    const canSeeAdminFin = Boolean(activeMember?.isAdmin) && (!isSysAdmin || isTestEnvironment);
+    const items: { tab: ActiveTab; label: string; count: number }[] = [];
+
+    if (isSysAdmin && !isTestEnvironment) {
+      const famCount = visibleFamilyMembers.filter(
+        (m) =>
+          m.name.toLowerCase().includes(gq) ||
+          m.role.toLowerCase().includes(gq) ||
+          m.email.toLowerCase().includes(gq)
+      ).length;
+      if (famCount > 0) items.push({ tab: 'family', label: '🏢 Household Directory', count: famCount });
+      const msgCount = mailboxMessages.filter(
+        (m) =>
+          m.subject.toLowerCase().includes(gq) ||
+          m.body.toLowerCase().includes(gq) ||
+          m.fromName.toLowerCase().includes(gq)
+      ).length;
+      if (msgCount > 0) items.push({ tab: 'mailbox', label: '📬 Personal Mailbox', count: msgCount });
+      return items;
+    }
+
+    const billCount = state.bills.filter(
+      (b) =>
+        b.title.toLowerCase().includes(gq) ||
+        b.category.toLowerCase().includes(gq) ||
+        b.dueDate.toLowerCase().includes(gq) ||
+        (b.requestedBy ?? '').toLowerCase().includes(gq)
+    ).length;
+    if (billCount > 0) items.push({ tab: 'bills', label: '🧾 Bills & Utilities', count: billCount });
+
+    const reqCount = state.requests.filter(
+      (r) =>
+        r.item.toLowerCase().includes(gq) ||
+        r.category.toLowerCase().includes(gq) ||
+        r.requestedBy.toLowerCase().includes(gq) ||
+        r.notes.toLowerCase().includes(gq)
+    ).length;
+    if (reqCount > 0) items.push({ tab: 'requests', label: '📋 Household Requests', count: reqCount });
+
+    const taskCount = state.tasks.filter(
+      (t) =>
+        t.title.toLowerCase().includes(gq) ||
+        t.category.toLowerCase().includes(gq) ||
+        t.assignedTo.toLowerCase().includes(gq) ||
+        (t.notes ?? '').toLowerCase().includes(gq)
+    ).length;
+    if (taskCount > 0) items.push({ tab: 'tasks', label: '✅ Task Management', count: taskCount });
+
+    const eventCount = state.events.filter(
+      (e) =>
+        e.title.toLowerCase().includes(gq) ||
+        e.location.toLowerCase().includes(gq) ||
+        e.category.toLowerCase().includes(gq) ||
+        e.attendees.some((a) => a.toLowerCase().includes(gq))
+    ).length;
+    if (eventCount > 0) items.push({ tab: 'calendar', label: '📅 Family Calendar', count: eventCount });
+
+    const shopInvCount =
+      state.shoppingList.filter(
+        (s) => s.name.toLowerCase().includes(gq) || s.category.toLowerCase().includes(gq)
+      ).length +
+      state.inventory.filter(
+        (i) =>
+          i.name.toLowerCase().includes(gq) ||
+          i.category.toLowerCase().includes(gq) ||
+          i.location.toLowerCase().includes(gq)
+      ).length;
+    if (shopInvCount > 0) {
+      items.push({ tab: 'inventory', label: '🛒 Shopping & Inventory', count: shopInvCount });
+    }
+
+    const mealCount = state.meals.filter(
+      (m) =>
+        m.dishName.toLowerCase().includes(gq) ||
+        m.cookName.toLowerCase().includes(gq) ||
+        m.slot.toLowerCase().includes(gq)
+    ).length;
+    if (mealCount > 0) items.push({ tab: 'meals', label: '🍽️ Meal Planner', count: mealCount });
+
+    const socialCount =
+      (state.socialPosts ?? []).filter(
+        (p) => p.content.toLowerCase().includes(gq) || p.authorName.toLowerCase().includes(gq)
+      ).length +
+      state.announcements.filter(
+        (a) => a.title.toLowerCase().includes(gq) || a.message.toLowerCase().includes(gq)
+      ).length;
+    if (socialCount > 0) items.push({ tab: 'social', label: '📸 Family Social Feed', count: socialCount });
+
+    const famCount = visibleFamilyMembers.filter(
+      (m) =>
+        m.name.toLowerCase().includes(gq) ||
+        m.role.toLowerCase().includes(gq) ||
+        m.email.toLowerCase().includes(gq)
+    ).length;
+    if (famCount > 0) items.push({ tab: 'family', label: '👨‍👩‍👧‍👦 Family Directory', count: famCount });
+
+    const msgCount = mailboxMessages.filter(
+      (m) =>
+        m.subject.toLowerCase().includes(gq) ||
+        m.body.toLowerCase().includes(gq) ||
+        m.fromName.toLowerCase().includes(gq)
+    ).length;
+    if (msgCount > 0) items.push({ tab: 'mailbox', label: '📬 Personal Mailbox', count: msgCount });
+
+    if (canSeeAdminFin) {
+      const ledgerCount =
+        state.ledgerAccounts.filter(
+          (a) => a.name.toLowerCase().includes(gq) || a.institution.toLowerCase().includes(gq)
+        ).length +
+        state.ledgerTransactions.filter(
+          (t) =>
+            t.description.toLowerCase().includes(gq) ||
+            t.category.toLowerCase().includes(gq) ||
+            (t.reference ?? '').toLowerCase().includes(gq)
+        ).length;
+      if (ledgerCount > 0) items.push({ tab: 'ledger', label: '📒 Ledger Accounts', count: ledgerCount });
+
+      const expCount = state.expenses.filter(
+        (e) => e.description.toLowerCase().includes(gq) || e.category.toLowerCase().includes(gq)
+      ).length;
+      if (expCount > 0) {
+        items.push({ tab: 'analytics', label: '📊 Spending Analytics', count: expCount });
+      }
+    }
+
+    return items;
+  }, [
+    globalSearch,
+    activeMember?.isAdmin,
+    isSysAdmin,
+    isTestEnvironment,
+    visibleFamilyMembers,
+    mailboxMessages,
+    state.bills,
+    state.requests,
+    state.tasks,
+    state.events,
+    state.shoppingList,
+    state.inventory,
+    state.meals,
+    state.socialPosts,
+    state.announcements,
+    state.ledgerAccounts,
+    state.ledgerTransactions,
+    state.expenses,
+  ]);
 
   const handleSendMessage = (
     input: Omit<MailboxMessage, 'id' | 'sentAt' | 'read' | 'starred'>
@@ -3505,6 +3920,20 @@ export default function App() {
 
   const handleUpdateBill = (id: string, patch: Partial<BillEntry>) => {
     const existingBill = state.bills.find((b) => b.id === id);
+    const rearmingReminder = Boolean(
+      existingBill &&
+        ((patch.remindMe === true && !existingBill.remindMe) ||
+          (patch.dueDate && patch.dueDate !== existingBill.dueDate) ||
+          (patch.responsibleMemberId &&
+            patch.responsibleMemberId !== existingBill.responsibleMemberId))
+    );
+    const oldDedupeKey = existingBill
+      ? `bill-remind-me-3d-${id}-${existingBill.dueDate}`
+      : null;
+    if (rearmingReminder && oldDedupeKey) {
+      dispatchedBillReminderKeysRef.current.delete(oldDedupeKey);
+    }
+
     setState((prev) => ({
       ...prev,
       bills: prev.bills.map((b) => {
@@ -3519,6 +3948,11 @@ export default function App() {
             : {}),
         };
       }),
+      ...(rearmingReminder && oldDedupeKey
+        ? {
+            notifications: prev.notifications.filter((n) => n.dedupeKey !== oldDedupeKey),
+          }
+        : {}),
     }));
     if (existingBill && patch.status === 'Paid' && existingBill.status !== 'Paid') {
       pushNotification({
@@ -3531,6 +3965,38 @@ export default function App() {
         actorName: activeMember?.name ?? 'Member',
       });
     }
+  };
+
+  const handleBulkMarkBillsPaid = (ids: string[], paidDate: string) => {
+    const unpaidTargets = state.bills.filter((b) => ids.includes(b.id) && b.status !== 'Paid');
+    if (unpaidTargets.length === 0) return;
+
+    const targetIds = new Set(unpaidTargets.map((b) => b.id));
+    setState((prev) => ({
+      ...prev,
+      bills: prev.bills.map((b) =>
+        targetIds.has(b.id)
+          ? {
+              ...b,
+              amountPaid: b.amountDue,
+              status: 'Paid',
+              paidDate,
+            }
+          : b
+      ),
+    }));
+
+    pushNotification({
+      category: 'bill',
+      title: `Bulk Bills Paid (${unpaidTargets.length})`,
+      message: `${activeMember?.name ?? 'Member'} marked ${unpaidTargets.length} bill${
+        unpaidTargets.length === 1 ? '' : 's'
+      } as Paid on ${paidDate}.`,
+      targetTab: 'bills',
+      recipientMemberIds: 'all',
+      actorMemberId: activeMember?.id,
+      actorName: activeMember?.name ?? 'Member',
+    });
   };
 
   const handleCloseOutBill = (billId: string) => {
@@ -3673,6 +4139,66 @@ export default function App() {
       });
     }
     return result.summaryLabel;
+  };
+
+  const handleAddCustomBillCategory = (name: string, emoji?: string) => {
+    const cleanName = name.trim();
+    if (!cleanName) return;
+    const lower = cleanName.toLowerCase();
+    const newCat: CustomBillCategory = {
+      id: `bcat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanName,
+      emoji: emoji?.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => {
+      const existing = prev.customBillCategories ?? [];
+      if (existing.some((c) => c.name.trim().toLowerCase() === lower)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        customBillCategories: [...existing, newCat],
+      };
+    });
+  };
+
+  const handleRenameCustomBillCategory = (
+    oldName: string,
+    newName: string,
+    emoji?: string
+  ) => {
+    const cleanNew = newName.trim();
+    const oldLower = oldName.trim().toLowerCase();
+    if (!cleanNew || !oldLower) return;
+    setState((prev) => {
+      const existing = prev.customBillCategories ?? [];
+      return {
+        ...prev,
+        customBillCategories: existing.map((c) =>
+          c.name.trim().toLowerCase() === oldLower
+            ? { ...c, name: cleanNew, emoji: emoji?.trim() || c.emoji }
+            : c
+        ),
+        bills: prev.bills.map((b) =>
+          b.category.trim().toLowerCase() === oldLower ? { ...b, category: cleanNew } : b
+        ),
+        recurringRules: prev.recurringRules.map((r) =>
+          r.category.trim().toLowerCase() === oldLower ? { ...r, category: cleanNew } : r
+        ),
+      };
+    });
+  };
+
+  const handleDeleteCustomBillCategory = (name: string) => {
+    const targetLower = name.trim().toLowerCase();
+    if (!targetLower) return;
+    setState((prev) => ({
+      ...prev,
+      customBillCategories: (prev.customBillCategories ?? []).filter(
+        (c) => c.name.trim().toLowerCase() !== targetLower
+      ),
+    }));
   };
 
   // Meals CRUD
@@ -3879,23 +4405,94 @@ export default function App() {
     });
   };
 
+  const buildNextRecurringTask = (task: HouseholdTask): HouseholdTask | null => {
+    if (task.recurrence === 'Once') return null;
+    const baseDate = task.dueDate || toLocalDateKey();
+    let nextDueDate = baseDate;
+    if (task.recurrence === 'Daily') {
+      nextDueDate = addDaysToLocalDateKey(baseDate, 1);
+    } else if (task.recurrence === 'Weekly') {
+      nextDueDate = addDaysToLocalDateKey(baseDate, 7);
+    } else if (task.recurrence === 'Monthly') {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseDate.trim());
+      if (match) {
+        const year = Number(match[1]);
+        const monthIndex = Number(match[2]) - 1;
+        const day = Number(match[3]);
+        const nextMonth = new Date(year, monthIndex + 1, 1);
+        nextDueDate = formatDueDateForMonth(nextMonth.getFullYear(), nextMonth.getMonth(), day);
+      } else {
+        const now = new Date();
+        const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+        nextDueDate = formatDueDateForMonth(
+          nextMonth.getFullYear(),
+          nextMonth.getMonth(),
+          now.getDate()
+        );
+      }
+    }
+    return {
+      id: `tsk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: task.title,
+      category: task.category,
+      assignedTo: task.assignedTo,
+      dueDate: nextDueDate,
+      recurrence: task.recurrence,
+      priority: task.priority,
+      status: 'To Do',
+      notes: task.notes,
+      createdAt: new Date().toISOString(),
+    };
+  };
+
   const handleUpdateTaskStatus = (id: string, status: TaskStatus) => {
     const existingTask = state.tasks.find((t) => t.id === id);
-    setState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((t) => (t.id === id ? { ...t, status } : t)),
-    }));
+    let spawnedRecurringTask: HouseholdTask | null = null;
+    setState((prev) => {
+      const updated = prev.tasks.map((t) => (t.id === id ? { ...t, status } : t));
+      const target = prev.tasks.find((t) => t.id === id);
+      if (target && status === 'Done' && target.status !== 'Done' && target.recurrence !== 'Once') {
+        const candidate = buildNextRecurringTask(target);
+        if (
+          candidate &&
+          !updated.some(
+            (t) =>
+              t.status !== 'Done' &&
+              t.title.trim().toLowerCase() === candidate.title.trim().toLowerCase() &&
+              t.dueDate === candidate.dueDate
+          )
+        ) {
+          spawnedRecurringTask = candidate;
+          return {
+            ...prev,
+            tasks: [candidate, ...updated],
+          };
+        }
+      }
+      return {
+        ...prev,
+        tasks: updated,
+      };
+    });
     if (existingTask && status === 'Done' && existingTask.status !== 'Done') {
       pushNotification({
         category: 'task',
         title: `Task Completed: ${existingTask.title}`,
-        message: `${activeMember?.name ?? existingTask.assignedTo} completed "${existingTask.title}".`,
+        message: spawnedRecurringTask
+          ? `${activeMember?.name ?? existingTask.assignedTo} completed "${existingTask.title}". Next ${existingTask.recurrence.toLowerCase()} occurrence scheduled for ${(spawnedRecurringTask as HouseholdTask).dueDate}.`
+          : `${activeMember?.name ?? existingTask.assignedTo} completed "${existingTask.title}".`,
         targetTab: 'tasks',
         recipientMemberIds: 'all',
         actorMemberId: activeMember?.id,
         actorName: activeMember?.name ?? 'Member',
       });
     }
+  };
+
+  const handleToggleTaskDone = (id: string) => {
+    const target = state.tasks.find((t) => t.id === id);
+    if (!target) return;
+    handleUpdateTaskStatus(id, target.status === 'Done' ? 'To Do' : 'Done');
   };
 
   const handleUpdateTaskPriority = (id: string, priority: TaskPriority) => {
@@ -4306,10 +4903,32 @@ export default function App() {
   };
 
   const handleBatchUpdateTaskStatus = (ids: string[], newStatus: TaskStatus) => {
-    setState((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((t) => (ids.includes(t.id) ? { ...t, status: newStatus } : t)),
-    }));
+    setState((prev) => {
+      const updated = prev.tasks.map((t) => (ids.includes(t.id) ? { ...t, status: newStatus } : t));
+      if (newStatus !== 'Done') {
+        return { ...prev, tasks: updated };
+      }
+      const spawned: HouseholdTask[] = [];
+      for (const task of prev.tasks) {
+        if (!ids.includes(task.id) || task.status === 'Done' || task.recurrence === 'Once') continue;
+        const candidate = buildNextRecurringTask(task);
+        if (
+          candidate &&
+          ![...updated, ...spawned].some(
+            (t) =>
+              t.status !== 'Done' &&
+              t.title.trim().toLowerCase() === candidate.title.trim().toLowerCase() &&
+              t.dueDate === candidate.dueDate
+          )
+        ) {
+          spawned.push(candidate);
+        }
+      }
+      return {
+        ...prev,
+        tasks: [...spawned, ...updated],
+      };
+    });
     pushNotification({
       category: 'task',
       title: `Tasks Updated to ${newStatus} (${ids.length})`,
@@ -4498,6 +5117,8 @@ export default function App() {
           onForgotPasswordClick={handleNotifyAdminForgotPassword}
           sessionNotice={sessionNotice}
           onClearSessionNotice={() => setSessionNotice(null)}
+          isOnline={isOnline}
+          unsyncedChanges={unsyncedChanges}
         />
         <ErrorDisplay errors={appErrors} onDismiss={dismissError} variant="toast" />
       </>
@@ -4549,6 +5170,9 @@ export default function App() {
           currentDeviceName={deviceName}
           onUpdateDeviceName={handleUpdateDeviceName}
           onSyncNow={handleSyncNow}
+          globalSearch={globalSearch}
+          onGlobalSearchChange={setGlobalSearch}
+          searchSummary={searchSummary}
         />
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
@@ -4567,6 +5191,7 @@ export default function App() {
               onAddPrayerRequest={handleAddPrayerRequest}
               onTogglePrayedRequest={handleTogglePrayedRequest}
               onDeletePrayerRequest={handleDeletePrayerRequest}
+              onToggleTaskDone={handleToggleTaskDone}
               onOpenDailyReadings={() => setActiveTab('readings')}
               onOpenTab={setActiveTab}
             />
@@ -4591,6 +5216,7 @@ export default function App() {
               announcements={state.announcements}
               members={visibleFamilyMembers}
               activeMember={activeMember}
+              globalSearch={globalSearch}
               onAddPost={handleAddSocialPost}
               onToggleLikePost={handleToggleLikeSocialPost}
               onAddComment={handleAddSocialComment}
@@ -4607,6 +5233,7 @@ export default function App() {
               activeMember={activeMember}
               activeMemberId={activeMemberId}
               householdName={state.preferences.householdName}
+              globalSearch={globalSearch}
               allHouseholds={isSysAdmin ? multiStore.households : undefined}
               activeHouseholdId={activeHouseholdId}
               onSelectHousehold={isSysAdmin ? handleSelectHousehold : undefined}
@@ -4628,6 +5255,7 @@ export default function App() {
               members={mailboxMembers}
               activeMemberId={activeMemberId}
               isSysAdmin={isSysAdmin}
+              globalSearch={globalSearch}
               onSendMessage={handleSendMessage}
               onToggleRead={handleToggleMessageRead}
               onToggleStar={handleToggleMessageStar}
@@ -4645,6 +5273,7 @@ export default function App() {
               activeMember={activeMember}
               currency={state.preferences.currency}
               isOnline={isOnline}
+              globalSearch={globalSearch}
               onAddRequest={handleAddRequest}
               onSaveCustomRequestItem={handleSaveCustomRequestItem}
               onUpdateStatus={handleUpdateRequestStatus}
@@ -4664,14 +5293,19 @@ export default function App() {
               bills={state.bills}
               expenses={state.expenses}
               recurringRules={state.recurringRules}
+              customCategories={state.customBillCategories ?? []}
+              ledgerAccounts={state.ledgerAccounts}
               familyMembers={visibleFamilyMembers}
               activeMember={activeMember}
               currency={state.preferences.currency}
               monthlySpendingCap={state.preferences.monthlySpendingCap}
               lastCycleSyncAt={state.lastCycleSyncAt}
+              globalSearch={globalSearch}
               onUpdateSpendingCap={handleUpdateSpendingCap}
               onAddBill={handleAddBill}
               onUpdateBill={handleUpdateBill}
+              onBulkMarkBillsPaid={handleBulkMarkBillsPaid}
+              onRecordLedgerExpense={handleAddTransaction}
               onCloseOutBill={handleCloseOutBill}
               onAttachBillProof={handleAttachBillProof}
               onRemoveBillProof={handleRemoveBillProof}
@@ -4681,6 +5315,9 @@ export default function App() {
               onToggleRecurringAuto={handleToggleRecurringAuto}
               onDeleteRecurringRule={handleDeleteRecurringRule}
               onForceTriggerCycles={handleForceTriggerCycles}
+              onAddCustomCategory={handleAddCustomBillCategory}
+              onRenameCustomCategory={handleRenameCustomBillCategory}
+              onDeleteCustomCategory={handleDeleteCustomBillCategory}
             />
           )}
 
@@ -4690,6 +5327,7 @@ export default function App() {
               recipes={state.recipes ?? DEFAULT_HOUSEHOLD_RECIPES}
               members={visibleFamilyMembers}
               activeMember={activeMember}
+              globalSearch={globalSearch}
               onAddMeal={handleAddMeal}
               onUpdateMeal={handleUpdateMeal}
               onToggleMealValidated={handleToggleMealValidated}
@@ -4705,6 +5343,7 @@ export default function App() {
             <TaskManagerView
               tasks={state.tasks}
               members={visibleFamilyMembers}
+              globalSearch={globalSearch}
               onAddTask={handleAddTask}
               onUpdateTaskStatus={handleUpdateTaskStatus}
               onUpdateTaskPriority={handleUpdateTaskPriority}
@@ -4720,6 +5359,7 @@ export default function App() {
               events={state.events}
               bills={state.bills}
               members={visibleFamilyMembers}
+              globalSearch={globalSearch}
               onAddEvent={handleAddEvent}
               onDeleteEvent={handleDeleteEvent}
             />
@@ -4730,6 +5370,7 @@ export default function App() {
               accounts={state.ledgerAccounts}
               transactions={state.ledgerTransactions}
               currency={state.preferences.currency}
+              globalSearch={globalSearch}
               onAddAccount={handleAddAccount}
               onUpdateAccount={handleUpdateAccount}
               onDeleteAccount={handleDeleteAccount}
@@ -4743,10 +5384,12 @@ export default function App() {
               bills={state.bills}
               expenses={state.expenses}
               categoryBudgets={state.categoryBudgets}
+              categoryAlertThresholds={state.preferences.categoryAlertThresholds}
               currency={state.preferences.currency}
               colorMode={colorMode}
               monthlySpendingCap={state.preferences.monthlySpendingCap}
               householdName={state.preferences.householdName}
+              globalSearch={globalSearch}
               onUpdateSpendingCap={handleUpdateSpendingCap}
               onUpdateCategoryBudget={handleUpdateCategoryBudget}
               onAddExpense={handleAddExpense}
@@ -4768,6 +5411,7 @@ export default function App() {
               familyMembers={visibleFamilyMembers}
               currency={state.preferences.currency}
               defaultAlertThreshold={state.preferences.defaultInventoryAlertThreshold ?? 2}
+              globalSearch={globalSearch}
               onAddShoppingItem={handleAddShoppingItem}
               onToggleShoppingChecked={handleToggleShoppingChecked}
               onDeleteShoppingItem={handleDeleteShoppingItem}

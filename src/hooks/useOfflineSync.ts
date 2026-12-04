@@ -8,11 +8,50 @@ import {
 } from '../utils/deviceSync';
 
 const SYNC_CHANNEL_NAME = 'home_management_hub_sync_v1';
+const OFFLINE_QUEUE_STORAGE_KEY = 'basaliza_hub_offline_queue_v1';
 
 interface OfflineQueueSnapshot {
   unsyncedChanges: number;
   lastModifiedOfflineAt: string | null;
   lastSyncedAt: string | null;
+}
+
+function loadPersistedQueueSnapshot(): OfflineQueueSnapshot {
+  const fallback: OfflineQueueSnapshot = {
+    unsyncedChanges: 0,
+    lastModifiedOfflineAt: null,
+    lastSyncedAt:
+      typeof navigator !== 'undefined' && navigator.onLine ? new Date().toISOString() : null,
+  };
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return fallback;
+  }
+  try {
+    const raw = window.localStorage.getItem(OFFLINE_QUEUE_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<OfflineQueueSnapshot>;
+    return {
+      unsyncedChanges:
+        typeof parsed.unsyncedChanges === 'number' && parsed.unsyncedChanges > 0
+          ? parsed.unsyncedChanges
+          : 0,
+      lastModifiedOfflineAt:
+        typeof parsed.lastModifiedOfflineAt === 'string' ? parsed.lastModifiedOfflineAt : null,
+      lastSyncedAt:
+        typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : fallback.lastSyncedAt,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function savePersistedQueueSnapshot(snapshot: OfflineQueueSnapshot) {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(OFFLINE_QUEUE_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export function useOnlineStatus(): boolean {
@@ -38,15 +77,12 @@ export function useOnlineStatus(): boolean {
 
 export function useOfflineSync(
   state: HubState,
-  onExternalSync?: (nextState: HubState) => void
+  onExternalSync?: (nextState: HubState) => void,
+  options?: { deferOnlineClear?: boolean }
 ) {
+  const deferOnlineClear = Boolean(options?.deferOnlineClear);
   const isOnline = useOnlineStatus();
-  const [queue, setQueue] = useState<OfflineQueueSnapshot>(() => ({
-    unsyncedChanges: 0,
-    lastModifiedOfflineAt: null,
-    lastSyncedAt:
-      typeof navigator !== 'undefined' && navigator.onLine ? new Date().toISOString() : null,
-  }));
+  const [queue, setQueue] = useState<OfflineQueueSnapshot>(() => loadPersistedQueueSnapshot());
   const [justSyncedCount, setJustSyncedCount] = useState<number>(0);
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
   const platformLabel = useMemo(() => detectPlatformLabel(), []);
@@ -57,13 +93,17 @@ export function useOfflineSync(
   const currentHouseholdIdRef = useRef<string>(state.preferences?.householdId ?? 'hh-primary');
   currentHouseholdIdRef.current = state.preferences?.householdId ?? 'hh-primary';
 
+  useEffect(() => {
+    savePersistedQueueSnapshot(queue);
+  }, [queue]);
+
   const setDeviceName = useCallback((name: string) => {
     const saved = saveStoredDeviceName(name);
     setDeviceNameState(saved);
     return saved;
   }, []);
 
-  // Cross-tab BroadcastChannel synchronization without localStorage
+  // Cross-tab BroadcastChannel synchronization
   useEffect(() => {
     if (typeof window === 'undefined' || !('BroadcastChannel' in window)) return;
 
@@ -115,12 +155,23 @@ export function useOfflineSync(
         unsyncedChanges: prev.unsyncedChanges + 1,
         lastModifiedOfflineAt: new Date().toISOString(),
       }));
-    } else {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
       const nowIso = new Date().toISOString();
-      setQueue((prev) => ({
-        ...prev,
-        lastSyncedAt: nowIso,
-      }));
+      setQueue((prev) => {
+        if (
+          prev.lastSyncedAt &&
+          Math.abs(Date.now() - Date.parse(prev.lastSyncedAt)) < 1500
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          lastSyncedAt: nowIso,
+        };
+      });
       channelRef.current?.postMessage({
         type: 'STATE_UPDATED',
         sourceDeviceId: deviceId,
@@ -128,12 +179,14 @@ export function useOfflineSync(
         householdId: currentHouseholdIdRef.current,
         state,
       });
-    }
+    }, 150);
+
+    return () => window.clearTimeout(timer);
   }, [state, isOnline, deviceId]);
 
-  // Automatically reconcile queued offline edits once connectivity returns
+  // Auto-reconcile locally via BroadcastChannel only when remote backend sync isn't managing flush
   useEffect(() => {
-    if (!isOnline || queue.unsyncedChanges === 0) return;
+    if (deferOnlineClear || !isOnline || queue.unsyncedChanges === 0) return;
 
     const syncedCount = queue.unsyncedChanges;
     const timer = window.setTimeout(() => {
@@ -154,7 +207,7 @@ export function useOfflineSync(
     }, 900);
 
     return () => window.clearTimeout(timer);
-  }, [isOnline, queue.unsyncedChanges, deviceId, state]);
+  }, [deferOnlineClear, isOnline, queue.unsyncedChanges, deviceId, state]);
 
   useEffect(() => {
     if (justSyncedCount <= 0) return;

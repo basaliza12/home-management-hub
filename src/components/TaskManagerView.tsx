@@ -1,5 +1,5 @@
 import { ArrowUpDown, CheckCircle2, CheckSquare, ClipboardList, Clock, Plus, Trash2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   FamilyMember,
   HouseholdTask,
@@ -7,6 +7,7 @@ import {
   TaskPriority,
   TaskStatus,
 } from '../types/hub';
+import { toLocalDateKey } from '../utils/storage';
 
 interface TaskManagerViewProps {
   tasks: HouseholdTask[];
@@ -59,7 +60,7 @@ export function TaskManagerView({
   onBatchUpdateTaskStatus,
   onAutoDistributeTasks,
 }: TaskManagerViewProps) {
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = toLocalDateKey();
 
   const assignableMembers = useMemo(
     () =>
@@ -86,6 +87,13 @@ export function TaskManagerView({
   const [recurrence, setRecurrence] = useState<HouseholdTask['recurrence']>('Once');
   const [priority, setPriority] = useState<TaskPriority>('Medium');
   const [notes, setNotes] = useState('');
+
+  useEffect(() => {
+    if (assignableMembers.length === 0) return;
+    if (!assignableMembers.some((m) => m.name === assignedTo)) {
+      setAssignedTo(assignableMembers[0].name);
+    }
+  }, [assignableMembers, assignedTo]);
 
   const filteredTasks = useMemo(() => {
     const gq = globalSearch.trim().toLowerCase();

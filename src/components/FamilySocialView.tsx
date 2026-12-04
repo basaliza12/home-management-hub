@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { FamilyAnnouncement, FamilyMember, SocialPost } from '../types/hub';
 import { isSystemAdminMember } from '../utils/auth';
 import { readFileAsSocialPhoto } from '../utils/storage';
@@ -98,6 +98,19 @@ export function FamilySocialView({
       : activeMember?.name ?? 'Head of Household'
   );
   const [annPinned, setAnnPinned] = useState(false);
+
+  useEffect(() => {
+    const preferredAuthor =
+      activeMember?.role === 'System Administrator'
+        ? householdRoster[0]?.name
+        : activeMember?.name;
+    if (
+      annAuthor === 'Head of Household' ||
+      (householdRoster.length > 0 && !householdRoster.some((m) => m.name === annAuthor))
+    ) {
+      if (preferredAuthor) setAnnAuthor(preferredAuthor);
+    }
+  }, [activeMember, householdRoster, annAuthor]);
 
   const [topicFilter, setTopicFilter] = useState<'All' | NonNullable<SocialPost['topic']>>('All');
   const [content, setContent] = useState('');

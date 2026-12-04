@@ -2000,7 +2000,7 @@ export function syncMemberBirthdaysToEvents(
       title: `🎂 ${member.name}'s Birthday`,
       date: eventDate,
       time: existingAuto?.time ?? '09:00',
-      location: existingAuto?.location ?? 'Family Residence',
+      location: existingAuto?.location ?? 'Basaliza Hub',
       category: 'Celebration',
       attendees: existingAuto?.attendees ?? memberAttendees,
       notes: fullMatch
@@ -2582,7 +2582,7 @@ export function createSeedState(now = new Date()): HubState {
       title: 'Plumber Inspection & Bathroom Tap Servicing',
       date: addDaysStr(now, 4),
       time: '14:30',
-      location: 'Family Residence',
+      location: 'Basaliza Hub',
       category: 'Maintenance',
       attendees: ['Daniel Okello'],
     },
@@ -2934,7 +2934,7 @@ export function createSeedState(now = new Date()): HubState {
     prayerRequests,
     preferences: {
       currency: 'UGX',
-      householdName: 'Family Residence',
+      householdName: 'Basaliza Hub',
       monthlySpendingCap: 2300000,
       accentTheme: 'teal',
       colorMode: 'light',
@@ -3074,9 +3074,13 @@ export function purgeMockDataForDeployment(current?: HubState, now = new Date())
   const corePreferences: HubPreferences = {
     householdId: existingPrefs.householdId ?? 'hh-primary',
     currency: existingPrefs.currency ?? 'UGX',
-    householdName: existingPrefs.residenceSetupCompleted
-      ? existingPrefs.householdName
-      : 'Home Management Hub',
+    householdName:
+      existingPrefs.residenceSetupCompleted &&
+      existingPrefs.householdName &&
+      existingPrefs.householdName !== 'Family Residence' &&
+      existingPrefs.householdName !== 'Home Management Hub'
+        ? existingPrefs.householdName
+        : 'Basaliza Hub',
     monthlySpendingCap: existingPrefs.monthlySpendingCap ?? 2500000,
     accentTheme: existingPrefs.accentTheme ?? 'teal',
     colorMode: existingPrefs.colorMode ?? 'light',
@@ -3115,6 +3119,9 @@ export function purgeMockDataForDeployment(current?: HubState, now = new Date())
     ledgerTransactions: [],
     requests: [],
     customRequestItems: {},
+    customBillCategories: Array.isArray(current?.customBillCategories)
+      ? current.customBillCategories
+      : [],
     prayerRequests: [],
     bills: [],
     expenses: [],

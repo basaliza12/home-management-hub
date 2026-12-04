@@ -8,10 +8,11 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { syncMemberBirthdaysToEvents } from '../data/householdCatalog';
 import { BillEntry, EventCategory, FamilyEvent, FamilyMember } from '../types/hub';
 import { isSystemAdminMember } from '../utils/auth';
+import { toLocalDateKey } from '../utils/storage';
 
 interface FamilyCalendarViewProps {
   events: FamilyEvent[];
@@ -53,9 +54,10 @@ export function FamilyCalendarView({
   onDeleteEvent,
 }: FamilyCalendarViewProps) {
   const now = new Date();
-  const todayStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const currentYear = now.getFullYear();
+  const todayStr = toLocalDateKey(now);
 
-  const [calYear, setCalYear] = useState(now.getFullYear());
+  const [calYear, setCalYear] = useState(currentYear);
   const [calMonth, setCalMonth] = useState(now.getMonth());
   const [showBillOverlay, setShowBillOverlay] = useState(true);
   const [agendaMode, setAgendaMode] = useState<'month' | 'all'>('month');
@@ -80,6 +82,17 @@ export function FamilyCalendarView({
     householdMembers.slice(0, 2).map((m) => m.name)
   );
   const [notes, setNotes] = useState('');
+
+  useEffect(() => {
+    const validNames = new Set(householdMembers.map((m) => m.name));
+    setSelectedAttendees((prev) => {
+      const pruned = prev.filter((name) => validNames.has(name));
+      if (pruned.length === 0 && householdMembers.length > 0 && prev.length === 0) {
+        return householdMembers.slice(0, 2).map((m) => m.name);
+      }
+      return pruned.length === prev.length ? prev : pruned;
+    });
+  }, [householdMembers]);
 
   const monthKey = `${calYear}-${pad2(calMonth + 1)}`;
   const monthLabel = new Date(calYear, calMonth, 1).toLocaleDateString('en-US', {
@@ -137,9 +150,9 @@ export function FamilyCalendarView({
   );
 
   const allScheduledAndBirthdayEvents = useMemo(() => {
-    const currentYearBirthdays = syncMemberBirthdaysToEvents(members, events, now.getFullYear());
+    const currentYearBirthdays = syncMemberBirthdaysToEvents(members, events, currentYear);
     const combined =
-      calYear === now.getFullYear()
+      calYear === currentYear
         ? filteredEvents
         : [
             ...currentYearBirthdays.filter((ev) => Boolean(ev.autoBirthdayMemberId)),
@@ -154,7 +167,7 @@ export function FamilyCalendarView({
         return true;
       })
       .sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
-  }, [filteredEvents, members, events, calYear, now]);
+  }, [filteredEvents, members, events, calYear, currentYear]);
 
   const toggleAttendee = (name: string) => {
     setSelectedAttendees((prev) =>

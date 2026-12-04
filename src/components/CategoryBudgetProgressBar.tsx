@@ -8,6 +8,7 @@ interface CategoryBudgetProgressBarProps {
   monthlyLimit: number;
   currency: CurrencyCode;
   monthLabel?: string;
+  alertThresholdPct?: number;
   onUpdateLimit?: (category: string, newLimit: number) => void;
 }
 
@@ -18,15 +19,17 @@ export function CategoryBudgetProgressBar({
   monthlyLimit,
   currency,
   monthLabel,
+  alertThresholdPct = 80,
   onUpdateLimit,
 }: CategoryBudgetProgressBarProps) {
   const safeLimit = monthlyLimit > 0 ? monthlyLimit : 0;
   const hasLimit = safeLimit > 0;
+  const safeThreshold = Math.min(100, Math.max(10, alertThresholdPct));
   const rawPercent = hasLimit ? (spent / safeLimit) * 100 : spent > 0 ? 100 : 0;
   const roundedPercent = Math.round(rawPercent);
   const clampedWidth = Math.min(Math.max(rawPercent, 0), 100);
   const isOverBudget = hasLimit ? spent > safeLimit : spent > 0;
-  const isWarning = !isOverBudget && hasLimit && rawPercent >= 80;
+  const isWarning = !isOverBudget && hasLimit && rawPercent >= safeThreshold;
 
   const barColorClass = isOverBudget
     ? 'bg-red-600 dark:bg-red-500'
@@ -101,9 +104,10 @@ export function CategoryBudgetProgressBar({
         />
         {hasLimit && (
           <div
-            title="80% alert threshold"
+            title={`${safeThreshold}% alert threshold`}
             aria-hidden="true"
-            className="pointer-events-none absolute top-0 bottom-0 left-[80%] w-px bg-slate-400/70 dark:bg-slate-400/50"
+            style={{ left: `${safeThreshold}%` }}
+            className="pointer-events-none absolute top-0 bottom-0 w-px bg-slate-400/70 dark:bg-slate-400/50"
           />
         )}
       </div>

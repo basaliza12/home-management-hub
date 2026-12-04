@@ -80,9 +80,23 @@ export function CalculatorView({ currency, monthlySpendingCap }: CalculatorViewP
       setExpression((prev) => {
         if (justEvaluated && !isOperator) {
           setJustEvaluated(false);
-          return token;
+          return token === '.' ? '0.' : token;
         }
         setJustEvaluated(false);
+        if (token === '.' && (!prev || /[+\-*/(]$/.test(prev))) {
+          return `${prev}0.`;
+        }
+        if (isOperator) {
+          if (!prev) {
+            return token === '-' ? '-' : '';
+          }
+          if (/[+\-*/]$/.test(prev)) {
+            if (token === '-' && !prev.endsWith('-')) {
+              return prev + token;
+            }
+            return prev.slice(0, -1) + token;
+          }
+        }
         return prev + token;
       });
     },

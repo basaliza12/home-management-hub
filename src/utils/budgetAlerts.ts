@@ -50,7 +50,7 @@ export function computeCategoryBudgetEvaluations(
     const exceeds80Pct = b.monthlyLimit > 0 && actual / b.monthlyLimit > 0.8;
     const status: CategoryBudgetEvaluation['status'] = overBudget
       ? 'over'
-      : exceedsThreshold || exceeds80Pct
+      : exceedsThreshold
       ? 'warning'
       : 'ok';
 

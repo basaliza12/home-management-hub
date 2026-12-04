@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 import { createPublishedProductionState, createSeedState } from '../data/householdCatalog';
 import { AccentTheme, CurrencyCode, HubState } from '../types/hub';
 import { ExportFormat, exportTableData } from '../utils/exportReport';
-import { downloadTextFile, formatMoney } from '../utils/storage';
+import { downloadTextFile, formatMoney, toLocalDateKey } from '../utils/storage';
 import { ExportFormatButton } from './ExportFormatButton';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ACCENT_THEME_OPTIONS } from './SidebarNav';
@@ -43,7 +43,7 @@ export function BackupPublishView({
   };
 
   const handleExportJson = () => {
-    const filename = `home-hub-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const filename = `home-hub-backup-${toLocalDateKey()}.json`;
     downloadTextFile(filename, JSON.stringify(state, null, 2), 'application/json');
     setStatusMessage(`Downloaded ${filename}.`);
     setTimeout(() => setStatusMessage(null), 3500);
@@ -65,7 +65,7 @@ export function BackupPublishView({
       ['Shopping & Inventory', `${state.shoppingList.length} / ${state.inventory.length}`, `${state.inventory.filter((i) => i.quantity <= i.minThreshold).length} low stock items`],
     ];
     exportTableData(format, {
-      filenameBase: `home-hub-household-report-${new Date().toISOString().slice(0, 10)}`,
+      filenameBase: `home-hub-household-report-${toLocalDateKey()}`,
       title: `${state.preferences.householdName} - Full Summary Report`,
       subtitle: `Currency: ${state.preferences.currency}`,
       headers,
