@@ -20,6 +20,7 @@ import {
   persistentMultipleTabManager,
   query,
   setDoc,
+  setLogLevel,
   updateDoc,
   where,
   type Unsubscribe,
@@ -29,15 +30,22 @@ import { getDefaultMemberRights, isMumMember } from './data/householdCatalog';
 import type { CurrencyCode, FamilyMember, HubState, MemberRights } from './types/hub';
 import { isSystemAdminMember } from './utils/auth';
 
+setLogLevel('silent');
+
 const app = initializeApp(firebaseConfig);
 
 let firestoreInstance;
 try {
-  firestoreInstance = initializeFirestore(app, {
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
-  }, firebaseConfig.firestoreDatabaseId);
+  firestoreInstance = initializeFirestore(
+    app,
+    {
+      experimentalForceLongPolling: true,
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    },
+    firebaseConfig.firestoreDatabaseId
+  );
 } catch {
   firestoreInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 }
@@ -98,36 +106,56 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function isFirestoreOfflineOrUnavailable(error: unknown): boolean {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '').toLowerCase()
+      : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error ?? '').toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('unavailable') ||
+    msg.includes('could not reach cloud firestore') ||
+    msg.includes('client is offline')
+  );
+}
+
+let connectionVerified = false;
+
 export async function testConnection(): Promise<void> {
+  if (connectionVerified) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return;
   }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    connectionVerified = true;
   } catch (error) {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return;
     }
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      try {
-        await getDocFromServer(doc(db, 'test', 'connection'));
-      } catch (retryError) {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          return;
-        }
-        if (
-          retryError instanceof Error &&
-          retryError.message.includes('the client is offline')
-        ) {
-          console.error('Please check your Firebase configuration.');
-        }
-      }
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code ?? '').toLowerCase()
+        : '';
+    // permission-denied means Cloud Firestore backend was successfully reached and enforced rules
+    if (code === 'permission-denied') {
+      connectionVerified = true;
+      return;
+    }
+    if (isFirestoreOfflineOrUnavailable(error)) {
+      // Backend is temporarily unreachable or client is in offline mode; skip noisy retry error
+      return;
     }
   }
 }
 
 void testConnection();
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    void testConnection();
+  });
+}
 
 export function mapFirebaseAuthErrorMessage(error: unknown): string {
   const code =
@@ -405,6 +433,7 @@ export async function syncMemberToFirestore(
   householdMeta?: HouseholdFirestoreMeta,
   knownOwnerUid?: string
 ): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
   const path = `households/${cleanHouseholdId}/members/${member.id}`;
   try {
@@ -429,6 +458,7 @@ export async function syncMemberToFirestore(
     }
     await setDoc(memberRef, payload);
   } catch (error) {
+    if (isFirestoreOfflineOrUnavailable(error)) return;
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -438,10 +468,16 @@ export async function syncAllMembersToFirestore(
   householdId = 'hh-primary',
   householdMeta?: HouseholdFirestoreMeta
 ): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
-  const ownerUid = await ensureHouseholdDocInFirestore(cleanHouseholdId, householdMeta);
-  for (const member of members) {
-    await syncMemberToFirestore(member, cleanHouseholdId, householdMeta, ownerUid);
+  try {
+    const ownerUid = await ensureHouseholdDocInFirestore(cleanHouseholdId, householdMeta);
+    for (const member of members) {
+      await syncMemberToFirestore(member, cleanHouseholdId, householdMeta, ownerUid);
+    }
+  } catch (error) {
+    if (isFirestoreOfflineOrUnavailable(error)) return;
+    throw error;
   }
 }
 
@@ -451,6 +487,7 @@ export async function syncMemberPresenceToFirestore(
   lastSeenAt: string,
   householdId = 'hh-primary'
 ): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   const currentUid = auth.currentUser?.uid;
   if (!currentUid) return;
   const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
@@ -468,6 +505,7 @@ export async function syncMemberPresenceToFirestore(
       updatedByUid: currentUid.slice(0, 128),
     });
   } catch (error) {
+    if (isFirestoreOfflineOrUnavailable(error)) return;
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -476,11 +514,13 @@ export async function deleteMemberFromFirestore(
   memberId: string,
   householdId = 'hh-primary'
 ): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
   const path = `households/${cleanHouseholdId}/members/${memberId}`;
   try {
     await deleteDoc(doc(db, 'households', cleanHouseholdId, 'members', memberId));
   } catch (error) {
+    if (isFirestoreOfflineOrUnavailable(error)) return;
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

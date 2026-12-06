@@ -145,8 +145,8 @@ export function BackupPublishView({
               </h2>
               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
                 {isTestEnvironment
-                  ? 'Test Environment is ON: System Administrator can preview all application modules across the active household.'
-                  : 'Production Mode is active: System Administrator accesses only System Admin Dashboard, Household Directory, Personal Mailbox, Backup & Deploy, and Settings.'}
+                  ? 'Test Environment is ON: System Administrator has full access to all application modules in test mode.'
+                  : 'Production Mode is active: System Administrator has full access to all application tabs and governance controls.'}
               </p>
             </div>
           </div>

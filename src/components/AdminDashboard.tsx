@@ -766,11 +766,11 @@ export function AdminDashboard({
                     ? 'bg-amber-400/20 text-amber-200 ring-amber-400/50 hover:bg-amber-400/30'
                     : 'bg-white/10 text-slate-200 ring-white/20 hover:bg-white/15'
                 }`}
-                title="Toggle Test Environment access to all household tabs for testing"
+                title="Toggle Test Environment mode for safe sandbox testing"
               >
                 <FlaskConical className="h-4 w-4 shrink-0" />
                 <span>
-                  Test Environment: {isTestEnvironment ? 'ON (Full App Unlocked)' : 'OFF (Admin Scope)'}
+                  Test Environment: {isTestEnvironment ? 'ON (Sandbox Mode)' : 'OFF (Live · All Tabs)'}
                 </span>
               </button>
             )}

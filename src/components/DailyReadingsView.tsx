@@ -17,10 +17,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CATHOLIC_SAINTS_BY_MONTH_DAY,
-  DAILY_CATHOLIC_READINGS,
   DAILY_EVENING_PRAYERS,
   DAILY_MORNING_PRAYERS,
   WEEKDAY_NAMES,
@@ -33,96 +32,23 @@ import {
   subscribeDevotionState,
 } from '../lib/supabaseSync';
 import { DailyLiturgyPayload, PrayerRequest } from '../types/hub';
-
-interface DailyReadingsViewProps {
-  householdName?: string;
-  isOnline?: boolean;
-  prayerRequests?: PrayerRequest[];
-  activeMemberId?: string;
-  isAdmin?: boolean;
-  onAddPrayerRequest?: (input: {
-    intention: string;
-    category?: PrayerRequest['category'];
-  }) => void;
-  onTogglePrayedRequest?: (id: string) => void;
-  onDeletePrayerRequest?: (id: string) => void;
-}
-
-const inMemoryReadingsCache: Record<string, DailyLiturgyPayload> = {};
+import {
+  DAILY_READINGS_STALE_FOCUS_MS,
+  DAILY_READINGS_SYNC_INTERVAL_MS,
+  buildDailyReadingsLinks,
+  buildOfflineFallbackLiturgy,
+  getCachedDailyReading,
+  getDayOfYear,
+  isReadingStale,
+  parseIsoDateLocal,
+  shiftIsoDate,
+  subscribeDailyReadingsCache,
+  syncDailyReadingsWindow,
+  toLocalIsoDate,
+} from '../utils/dailyReadings';
 
 type TextScale = 'compact' | 'standard' | 'large';
 type PrayerSectionTab = 'prayers' | 'readings' | 'requests';
-
-function toLocalIsoDate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function parseIsoDateLocal(iso: string): Date {
-  const [y, m, d] = iso.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1);
-}
-
-function shiftIsoDate(iso: string, deltaDays: number): string {
-  const dt = parseIsoDateLocal(iso);
-  dt.setDate(dt.getDate() + deltaDays);
-  return toLocalIsoDate(dt);
-}
-
-function getDayOfYear(date: Date): number {
-  const start = new Date(date.getFullYear(), 0, 0);
-  return Math.floor((date.getTime() - start.getTime()) / 86_400_000);
-}
-
-function loadCachedReadings(): Record<string, DailyLiturgyPayload> {
-  return inMemoryReadingsCache;
-}
-
-function saveCachedReading(payload: DailyLiturgyPayload): void {
-  inMemoryReadingsCache[payload.date] = payload;
-  const keys = Object.keys(inMemoryReadingsCache).sort();
-  if (keys.length > 400) {
-    for (const oldKey of keys.slice(0, keys.length - 400)) {
-      delete inMemoryReadingsCache[oldKey];
-    }
-  }
-}
-
-function buildOfflineFallbackLiturgy(dateStr: string): DailyLiturgyPayload {
-  const dt = parseIsoDateLocal(dateStr);
-  const doy = getDayOfYear(dt);
-  const entry = DAILY_CATHOLIC_READINGS[doy % DAILY_CATHOLIC_READINGS.length];
-  const isSunday = dt.getDay() === 0;
-
-  return {
-    date: dateStr,
-    season: isSunday ? 'Sunday Lectionary' : 'Daily Lectionary (Offline Archive)',
-    liturgicalTitle: entry.liturgicalContext,
-    liturgicalColor: 'green',
-    firstReading: {
-      citation: entry.firstReadingCitation,
-      text: entry.firstReadingText,
-    },
-    psalm: {
-      citation: entry.psalmCitation,
-      response: entry.psalmResponse,
-      text: entry.psalmResponse,
-    },
-    secondReading: entry.secondReadingCitation
-      ? {
-          citation: entry.secondReadingCitation,
-          text: entry.secondReadingText,
-        }
-      : null,
-    gospel: {
-      citation: entry.gospelCitation,
-      text: entry.gospelText,
-    },
-    source: 'offline-cache',
-  };
-}
 
 const LITURGICAL_STYLE: Record<
   DailyLiturgyPayload['liturgicalColor'],
@@ -165,8 +91,22 @@ const LITURGICAL_STYLE: Record<
   },
 };
 
+interface DailyReadingsViewProps {
+  householdName?: string;
+  isOnline?: boolean;
+  prayerRequests?: PrayerRequest[];
+  activeMemberId?: string;
+  isAdmin?: boolean;
+  onAddPrayerRequest?: (input: {
+    intention: string;
+    category?: PrayerRequest['category'];
+  }) => void;
+  onTogglePrayedRequest?: (id: string) => void;
+  onDeletePrayerRequest?: (id: string) => void;
+}
+
 export function DailyReadingsView({
-  householdName = 'Home Management Hub',
+  householdName = 'Basaliza Hub',
   isOnline = true,
   prayerRequests = [],
   activeMemberId,
@@ -175,14 +115,18 @@ export function DailyReadingsView({
   onTogglePrayedRequest,
   onDeletePrayerRequest,
 }: DailyReadingsViewProps) {
-  const todayIso = useMemo(() => toLocalIsoDate(new Date()), []);
-  const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+  const [todayIso, setTodayIso] = useState<string>(() => toLocalIsoDate(new Date()));
+  const [selectedDate, setSelectedDate] = useState<string>(() => toLocalIsoDate(new Date()));
   const [activeSection, setActiveSection] = useState<PrayerSectionTab>('prayers');
-  const [liturgy, setLiturgy] = useState<DailyLiturgyPayload | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [liturgy, setLiturgy] = useState<DailyLiturgyPayload | null>(
+    () => getCachedDailyReading(toLocalIsoDate(new Date())) ?? null
+  );
+  const [loading, setLoading] = useState<boolean>(() => !getCachedDailyReading(toLocalIsoDate(new Date())));
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [textScale, setTextScale] = useState<TextScale>('standard');
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const wasOnlineRef = useRef<boolean>(isOnline);
 
   const [prayerMode, setPrayerMode] = useState<'morning' | 'evening'>(() =>
     new Date().getHours() < 12 ? 'morning' : 'evening'
@@ -334,51 +278,108 @@ export function DailyReadingsView({
   const loadReadingsForDate = useCallback(
     async (dateStr: string, forceRefresh = false) => {
       setFetchError(null);
+      const cached = getCachedDailyReading(dateStr);
 
-      if (!forceRefresh) {
-        const cache = loadCachedReadings();
-        if (cache[dateStr]) {
-          setLiturgy(cache[dateStr]);
-          setLoading(false);
+      if (cached) {
+        setLiturgy(cached);
+        setLoading(false);
+        if (!forceRefresh && (!isOnline || !isReadingStale(cached))) {
           return;
         }
+      } else {
+        setLoading(true);
       }
 
-      setLoading(true);
-      try {
-        const response = await fetch(`/api/daily-readings?date=${encodeURIComponent(dateStr)}`);
-        const json = (await response.json()) as {
-          ok?: boolean;
-          data?: DailyLiturgyPayload;
-          error?: string;
-        };
-
-        if (!response.ok || !json.ok || !json.data) {
-          throw new Error(
-            json.error || `Unable to retrieve live Catholic readings for ${dateStr}.`
-          );
+      if (!isOnline) {
+        if (!cached) {
+          setLiturgy(buildOfflineFallbackLiturgy(dateStr));
         }
+        setLoading(false);
+        return;
+      }
 
-        saveCachedReading(json.data);
-        setLiturgy(json.data);
+      try {
+        const synced = await syncDailyReadingsWindow(dateStr, { forceRefresh });
+        if (synced) {
+          setLiturgy(synced);
+        } else if (!cached) {
+          throw new Error(`Unable to retrieve live Catholic readings for ${dateStr}.`);
+        }
       } catch (err) {
         const msg =
           err instanceof Error
             ? err.message
             : 'Unable to contact the Catholic liturgy service.';
         setFetchError(msg);
-        const cache = loadCachedReadings();
-        setLiturgy(cache[dateStr] ?? buildOfflineFallbackLiturgy(dateStr));
+        if (!cached) {
+          setLiturgy(buildOfflineFallbackLiturgy(dateStr));
+        }
       } finally {
         setLoading(false);
       }
     },
-    []
+    [isOnline]
   );
 
+  // Sync on date selection change & subscribe to shared cache updates
   useEffect(() => {
     void loadReadingsForDate(selectedDate);
+    return subscribeDailyReadingsCache((cache) => {
+      const updated = cache[selectedDate];
+      if (updated) {
+        setLiturgy(updated);
+      }
+    });
   }, [selectedDate, loadReadingsForDate]);
+
+  // Automatic midnight date rollover detection
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const currentToday = toLocalIsoDate(new Date());
+      if (currentToday !== todayIso) {
+        setTodayIso(currentToday);
+        setSelectedDate((prev) => (prev === todayIso ? currentToday : prev));
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [todayIso]);
+
+  // Regular background sync every 30 minutes while online
+  useEffect(() => {
+    if (!isOnline) return;
+    const interval = window.setInterval(() => {
+      void loadReadingsForDate(selectedDate, true);
+    }, DAILY_READINGS_SYNC_INTERVAL_MS);
+    return () => window.clearInterval(interval);
+  }, [isOnline, selectedDate, loadReadingsForDate]);
+
+  // Immediate auto-sync when reconnecting or refocusing tab if readings are stale
+  useEffect(() => {
+    if (isOnline && !wasOnlineRef.current) {
+      void loadReadingsForDate(selectedDate, true);
+    }
+    wasOnlineRef.current = isOnline;
+  }, [isOnline, selectedDate, loadReadingsForDate]);
+
+  useEffect(() => {
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden' || !isOnline) return;
+      const currentToday = toLocalIsoDate(new Date());
+      if (currentToday !== todayIso) {
+        setTodayIso(currentToday);
+      }
+      const cached = getCachedDailyReading(selectedDate);
+      if (isReadingStale(cached, DAILY_READINGS_STALE_FOCUS_MS)) {
+        void loadReadingsForDate(selectedDate, true);
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [isOnline, selectedDate, todayIso, loadReadingsForDate]);
 
   const dayNumberInYear = useMemo(
     () => getDayOfYear(parsedSelectedDate),
@@ -1161,36 +1162,95 @@ export function DailyReadingsView({
                 )}
 
                 <section
-                  aria-label="Lectionary Source Reference"
+                  aria-label="Lectionary Source Reference and Daily Links"
                   className={`${
                     liturgicalCalendarSaint ? '' : 'lg:col-span-3'
                   } rounded-xl border border-slate-200 bg-white p-5 flex flex-col justify-between gap-3 dark:border-slate-800 dark:bg-slate-900`}
                 >
-                  <div>
-                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      <BookOpen className="h-4 w-4 text-teal-800 dark:text-teal-400" aria-hidden="true" />
-                      <span>Lectionary Source</span>
-                    </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                      {liturgy.source === 'universalis'
-                        ? 'Full Roman Rite Mass readings fetched from live liturgical service.'
-                        : liturgy.source === 'lectionary-api'
-                        ? 'Official Roman Lectionary citations matched with scripture text for this date.'
-                        : 'Served from local offline archive.'}
-                    </p>
-                  </div>
+                  {(() => {
+                    const resolvedLinks = buildDailyReadingsLinks(selectedDate);
+                    const usccbHref = liturgy.usccbLink || resolvedLinks.usccbLink;
+                    const universalisHref = liturgy.universalisLink || resolvedLinks.universalisLink;
+                    const syncLabel = liturgy.syncedAt
+                      ? `Synced ${new Date(liturgy.syncedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}`
+                      : 'Cached offline archive';
 
-                  {liturgy.usccbLink && (
-                    <a
-                      href={liturgy.usccbLink}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:border-teal-800 hover:bg-white hover:text-teal-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-teal-500 transition-colors whitespace-nowrap"
-                    >
-                      <span>View Official USCCB Page</span>
-                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                    </a>
-                  )}
+                    return (
+                      <>
+                        <div>
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            <span className="inline-flex items-center gap-2">
+                              <BookOpen className="h-4 w-4 text-teal-800 dark:text-teal-400" aria-hidden="true" />
+                              <span>Lectionary Source &amp; Auto-Sync</span>
+                            </span>
+                            <span className="font-mono tabular-nums text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                              {syncLabel}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                            {liturgy.source === 'universalis'
+                              ? 'Full Roman Rite Mass readings synced automatically every 30 min and daily.'
+                              : liturgy.source === 'lectionary-api'
+                              ? 'Official USCCB Lectionary citations & scripture synced automatically every 30 min and daily.'
+                              : 'Served from local offline archive; updates automatically when online.'}
+                          </p>
+                        </div>
+
+                        <div className="space-y-2">
+                          <a
+                            href={usccbHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 hover:border-teal-800 hover:bg-white hover:text-teal-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-teal-500 transition-colors whitespace-nowrap"
+                          >
+                            <span>Official USCCB Daily Readings</span>
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          </a>
+
+                          <div className="flex items-center gap-2">
+                            <a
+                              href={universalisHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-teal-800 hover:text-teal-900 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:border-teal-500 transition-colors whitespace-nowrap"
+                            >
+                              <span>Universalis Mass</span>
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(usccbHref);
+                                  setCopiedLink(true);
+                                  window.setTimeout(() => setCopiedLink(false), 2000);
+                                } catch {
+                                  // Clipboard unavailable
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 whitespace-nowrap"
+                            >
+                              {copiedLink ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" aria-hidden="true" />
+                                  <span>Copy Link</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </section>
               </div>
             </div>

@@ -315,18 +315,12 @@ export default function App() {
   const isDad = isDadMember(activeMember);
 
   useEffect(() => {
-    const isAdmin = Boolean(activeMember?.isAdmin);
+    const isAdmin = Boolean(activeMember?.isAdmin) || isSysAdmin;
     if (isSysAdmin) {
-      if (!isTestEnvironment) {
-        const sysAdminAllowedTabs: ActiveTab[] = ['admin', 'family', 'backup', 'mailbox', 'settings'];
-        if (!sysAdminAllowedTabs.includes(activeTab)) {
-          setActiveTab('admin');
-        }
-      }
       return;
     }
     // Finances & Publishing ('analytics', 'ledger', 'calculator', 'backup') and 'admin'
-    // are strictly restricted to the Household Admin. Bills & Utilities is in Home Operations.
+    // are strictly restricted to Administrators. Bills & Utilities is in Home Operations.
     const householdAdminOnlyTabs: ActiveTab[] = [
       'admin',
       'analytics',
@@ -337,7 +331,7 @@ export default function App() {
     if (householdAdminOnlyTabs.includes(activeTab) && !isAdmin) {
       setActiveTab('overview');
     }
-  }, [activeTab, activeMember?.isAdmin, isSysAdmin, isTestEnvironment]);
+  }, [activeTab, activeMember?.isAdmin, isSysAdmin]);
 
   const liveDeviceSyncs = useMemo(() => {
     const currentSyncTs = lastSyncedAt ?? state.lastSyncedAt ?? new Date().toISOString();
@@ -779,9 +773,9 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Subscribe to Firestore `households/{householdId}/members` collection once Firebase Auth is ready & signed in
+  // Subscribe to Firestore `households/{householdId}/members` collection once Firebase Auth is ready, signed in, and online
   useEffect(() => {
-    if (!firebaseAuthReady || !firebaseUser) return;
+    if (!firebaseAuthReady || !firebaseUser || !isOnline) return;
 
     let seededInitial = false;
     const isAdminViewer = Boolean(activeMember?.isAdmin);
@@ -923,13 +917,22 @@ export default function App() {
         });
       },
       (err) => {
+        const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
+        if (
+          !navigator.onLine ||
+          msg.includes('unavailable') ||
+          msg.includes('client is offline') ||
+          msg.includes('could not reach cloud firestore')
+        ) {
+          return;
+        }
         reportError(err, { context: 'household-record' });
       },
       isAdminViewer
     );
 
     return () => unsub();
-  }, [firebaseAuthReady, firebaseUser, activeHouseholdId, activeMember?.isAdmin, reportError, setState]);
+  }, [firebaseAuthReady, firebaseUser, isOnline, activeHouseholdId, activeMember?.isAdmin, reportError, setState]);
 
   const handleConnectFirebaseCloudSync = useCallback(async () => {
     try {
@@ -3157,26 +3160,8 @@ export default function App() {
   const searchSummary = useMemo(() => {
     const gq = globalSearch.trim().toLowerCase();
     if (!gq) return [] as { tab: ActiveTab; label: string; count: number }[];
-    const canSeeAdminFin = Boolean(activeMember?.isAdmin) && (!isSysAdmin || isTestEnvironment);
+    const canSeeAdminFin = Boolean(activeMember?.isAdmin) || isSysAdmin;
     const items: { tab: ActiveTab; label: string; count: number }[] = [];
-
-    if (isSysAdmin && !isTestEnvironment) {
-      const famCount = visibleFamilyMembers.filter(
-        (m) =>
-          m.name.toLowerCase().includes(gq) ||
-          m.role.toLowerCase().includes(gq) ||
-          m.email.toLowerCase().includes(gq)
-      ).length;
-      if (famCount > 0) items.push({ tab: 'family', label: '🏢 Household Directory', count: famCount });
-      const msgCount = mailboxMessages.filter(
-        (m) =>
-          m.subject.toLowerCase().includes(gq) ||
-          m.body.toLowerCase().includes(gq) ||
-          m.fromName.toLowerCase().includes(gq)
-      ).length;
-      if (msgCount > 0) items.push({ tab: 'mailbox', label: '📬 Personal Mailbox', count: msgCount });
-      return items;
-    }
 
     const billCount = state.bills.filter(
       (b) =>
@@ -3287,7 +3272,6 @@ export default function App() {
     globalSearch,
     activeMember?.isAdmin,
     isSysAdmin,
-    isTestEnvironment,
     visibleFamilyMembers,
     mailboxMessages,
     state.bills,
@@ -5149,7 +5133,7 @@ export default function App() {
           activeTab={activeTab}
           householdName={state.preferences.householdName}
           activeMember={activeMember}
-          notifications={isSysAdmin ? [] : state.notifications}
+          notifications={state.notifications}
           browserNotificationPermission={browserNotificationPermission}
           colorMode={colorMode}
           onToggleColorMode={handleToggleColorMode}
@@ -5365,7 +5349,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'ledger' && Boolean(activeMember?.isAdmin) && (!isSysAdmin || isTestEnvironment) && (
+          {activeTab === 'ledger' && (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
             <LedgerAccountsView
               accounts={state.ledgerAccounts}
               transactions={state.ledgerTransactions}
@@ -5379,7 +5363,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'analytics' && Boolean(activeMember?.isAdmin) && (!isSysAdmin || isTestEnvironment) && (
+          {activeTab === 'analytics' && (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
             <FinancesAnalyticsView
               bills={state.bills}
               expenses={state.expenses}
@@ -5397,7 +5381,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'calculator' && Boolean(activeMember?.isAdmin) && (!isSysAdmin || isTestEnvironment) && (
+          {activeTab === 'calculator' && (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
             <CalculatorView
               currency={state.preferences.currency}
               monthlySpendingCap={state.preferences.monthlySpendingCap}
@@ -5462,7 +5446,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'admin' && activeMember?.isAdmin && (
+          {activeTab === 'admin' && (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
             <AdminDashboard
               activeMember={activeMember}
               members={visibleFamilyMembers}

@@ -93,16 +93,18 @@ export function SidebarNav({
     familyMembers[0];
 
   const isSysAdmin = isSystemAdminMember(activeMember);
+  const canSeeAdminTabs = Boolean(activeMember?.isAdmin) || isSysAdmin;
+  void isTestEnvironment;
 
-  const householdWorkspaceGroups: { title: string; items: NavItemConfig[] }[] = [
-    ...(!isSysAdmin && activeMember?.isAdmin
+  const groups: { title: string; items: NavItemConfig[] }[] = [
+    ...(canSeeAdminTabs
       ? [
           {
-            title: '🛡️ Administration',
+            title: isSysAdmin ? '🛡️ System Administration' : '🛡️ Administration',
             items: [
               {
                 id: 'admin' as ActiveTab,
-                label: 'Admin Dashboard',
+                label: isSysAdmin ? 'System Admin Dashboard' : 'Admin Dashboard',
                 icon: ShieldCheck,
                 iconColorClass: 'text-rose-600',
               },
@@ -116,29 +118,25 @@ export function SidebarNav({
         { id: 'overview', label: 'Main Dashboard', icon: Home, iconColorClass: 'text-amber-600' },
         { id: 'readings', label: 'Prayers & Readings', icon: BookOpenText, iconColorClass: 'text-amber-700' },
         { id: 'social', label: 'Family Social', icon: Sparkles, iconColorClass: 'text-pink-600' },
-        ...(!isSysAdmin
-          ? [
-              {
-                id: 'family' as ActiveTab,
-                label: 'Family Directory',
-                icon: Users,
-                iconColorClass: 'text-indigo-600',
-              },
-              {
-                id: 'mailbox' as ActiveTab,
-                label: 'Personal Mailbox',
-                icon: Mail,
-                iconColorClass: 'text-sky-600',
-                badgeCount: badges.unreadMessages,
-              },
-              {
-                id: 'settings' as ActiveTab,
-                label: 'Settings',
-                icon: Settings,
-                iconColorClass: 'text-teal-700',
-              },
-            ]
-          : []),
+        {
+          id: 'family',
+          label: isSysAdmin ? 'Household Directory' : 'Family Directory',
+          icon: Users,
+          iconColorClass: 'text-indigo-600',
+        },
+        {
+          id: 'mailbox',
+          label: 'Personal Mailbox',
+          icon: Mail,
+          iconColorClass: 'text-sky-600',
+          badgeCount: badges.unreadMessages,
+        },
+        {
+          id: 'settings',
+          label: 'Settings',
+          icon: Settings,
+          iconColorClass: 'text-teal-700',
+        },
       ],
     },
     {
@@ -186,7 +184,7 @@ export function SidebarNav({
         },
       ],
     },
-    ...(!isSysAdmin && activeMember?.isAdmin
+    ...(canSeeAdminTabs
       ? [
           {
             title: '💳 Finances & Publishing',
@@ -220,56 +218,6 @@ export function SidebarNav({
         ]
       : []),
   ];
-
-  const sysAdminCoreGroups: { title: string; items: NavItemConfig[] }[] = [
-    {
-      title: '🛡️ System Administration',
-      items: [
-        {
-          id: 'admin',
-          label: 'System Admin Dashboard',
-          icon: ShieldCheck,
-          iconColorClass: 'text-rose-600',
-        },
-        {
-          id: 'family',
-          label: 'Household Directory',
-          icon: Users,
-          iconColorClass: 'text-indigo-600',
-        },
-        {
-          id: 'mailbox',
-          label: 'Personal Mailbox',
-          icon: Mail,
-          iconColorClass: 'text-sky-600',
-          badgeCount: badges.unreadMessages,
-        },
-      ],
-    },
-    {
-      title: '⚙️ Platform & Account',
-      items: [
-        {
-          id: 'backup',
-          label: 'Backup & Deploy',
-          icon: HardDriveDownload,
-          iconColorClass: 'text-slate-600',
-        },
-        {
-          id: 'settings',
-          label: 'Settings',
-          icon: Settings,
-          iconColorClass: 'text-teal-700',
-        },
-      ],
-    },
-  ];
-
-  const groups: { title: string; items: NavItemConfig[] }[] = isSysAdmin
-    ? isTestEnvironment
-      ? [...sysAdminCoreGroups, ...householdWorkspaceGroups]
-      : sysAdminCoreGroups
-    : householdWorkspaceGroups;
 
   const handleSelect = (tab: ActiveTab) => {
     onSelectTab(tab);

@@ -533,6 +533,8 @@ export interface DailyLiturgyPayload {
   gospelAcclamation?: DailyLiturgyPassage | null;
   gospel: DailyLiturgyPassage;
   usccbLink?: string;
+  universalisLink?: string;
+  syncedAt?: string;
   source: 'universalis' | 'lectionary-api' | 'offline-cache';
 }
 

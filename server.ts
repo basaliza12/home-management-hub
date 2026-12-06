@@ -28,10 +28,13 @@ interface DailyLiturgyResponse {
   gospelAcclamation?: LiturgyPassage | null;
   gospel: LiturgyPassage;
   usccbLink?: string;
+  universalisLink?: string;
+  syncedAt?: string;
   source: 'universalis' | 'lectionary-api' | 'offline-cache';
 }
 
-const liturgyCache = new Map<string, DailyLiturgyResponse>();
+const SERVER_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const liturgyCache = new Map<string, { payload: DailyLiturgyResponse; cachedAt: number }>();
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -215,14 +218,21 @@ async function fetchCpbjrLectionary(
   }
 }
 
-async function fetchDailyReadingsFromSources(dateStr: string): Promise<DailyLiturgyResponse | null> {
-  const cached = liturgyCache.get(dateStr);
-  if (cached) return cached;
+async function fetchDailyReadingsFromSources(
+  dateStr: string,
+  forceRefresh = false
+): Promise<DailyLiturgyResponse | null> {
+  const existing = liturgyCache.get(dateStr);
+  if (!forceRefresh && existing && Date.now() - existing.cachedAt < SERVER_CACHE_TTL_MS) {
+    return existing.payload;
+  }
 
   const [year, month, day] = dateStr.split('-');
   const compactDate = `${year}${month}${day}`;
   const usccbCode = `${month}${day}${year.slice(-2)}`;
   const fallbackUsccbLink = `https://bible.usccb.org/bible/readings/${usccbCode}.cfm`;
+  const universalisLink = `https://universalis.com/${compactDate}/mass.htm`;
+  const syncedAt = new Date().toISOString();
 
   // 1. Fetch liturgical calendar + official USCCB citations (full year coverage)
   const cpbjrData = await fetchCpbjrLectionary(year, month, day);
@@ -288,10 +298,12 @@ async function fetchDailyReadingsFromSources(dateStr: string): Promise<DailyLitu
         text: htmlToReadableText(String(uniObj.Mass_G.text || '')),
       },
       usccbLink: cpbjrData?.usccbLink || fallbackUsccbLink,
+      universalisLink,
+      syncedAt,
       source: 'universalis',
     };
 
-    liturgyCache.set(dateStr, payload);
+    liturgyCache.set(dateStr, { payload, cachedAt: Date.now() });
     return payload;
   }
 
@@ -345,14 +357,27 @@ async function fetchDailyReadingsFromSources(dateStr: string): Promise<DailyLitu
           `Gospel passage for ${cpbjrData.readings.gospel}.`,
       },
       usccbLink: cpbjrData.usccbLink || fallbackUsccbLink,
+      universalisLink,
+      syncedAt,
       source: 'lectionary-api',
     };
 
-    liturgyCache.set(dateStr, payload);
+    liturgyCache.set(dateStr, { payload, cachedAt: Date.now() });
     return payload;
   }
 
   return null;
+}
+
+async function warmDailyReadingsCache(): Promise<void> {
+  const now = new Date();
+  const todayStr = now.toISOString().slice(0, 10);
+  const tomorrow = new Date(now.getTime() + 86_400_000);
+  const tomorrowStr = tomorrow.toISOString().slice(0, 10);
+  await Promise.allSettled([
+    fetchDailyReadingsFromSources(todayStr, true),
+    fetchDailyReadingsFromSources(tomorrowStr, true),
+  ]);
 }
 
 async function startServer() {
@@ -360,18 +385,25 @@ async function startServer() {
   const httpServer = http.createServer(app);
   app.use(express.json({ limit: '1mb' }));
 
+  // Synchronize daily readings on server startup and every 30 minutes
+  void warmDailyReadingsCache().catch(() => {});
+  setInterval(() => {
+    void warmDailyReadingsCache().catch(() => {});
+  }, SERVER_CACHE_TTL_MS);
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'home-management-hub' });
   });
 
   app.get('/api/daily-readings', async (req, res) => {
     const requestedDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
       ? requestedDate
       : new Date().toISOString().slice(0, 10);
 
     try {
-      const payload = await fetchDailyReadingsFromSources(dateStr);
+      const payload = await fetchDailyReadingsFromSources(dateStr, forceRefresh);
       if (!payload) {
         res.status(404).json({
           ok: false,

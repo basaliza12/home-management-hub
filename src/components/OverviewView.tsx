@@ -10,16 +10,18 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ExternalLink,
   Heart,
   HeartHandshake,
   MapPin,
   Plus,
   Quote,
+  RefreshCw,
   Shuffle,
   Trash2,
   Wallet,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CATHOLIC_SAINTS_BY_MONTH_DAY,
   DAILY_AFFIRMATIONS,
@@ -31,13 +33,22 @@ import {
   ActiveTab,
   BillEntry,
   CurrencyCode,
+  DailyLiturgyPayload,
   ExpenseEntry,
   FamilyMember,
   HouseholdTask,
   HubPreferences,
   PrayerRequest,
 } from '../types/hub';
-import { isSystemAdminMember } from '../utils/auth';
+import {
+  DAILY_READINGS_SYNC_INTERVAL_MS,
+  buildDailyReadingsLinks,
+  getCachedDailyReading,
+  isReadingStale,
+  subscribeDailyReadingsCache,
+  syncDailyReadingsWindow,
+  toLocalIsoDate,
+} from '../utils/dailyReadings';
 import { addDaysToLocalDateKey, formatMoney, toMonthKey } from '../utils/storage';
 
 interface OverviewViewProps {
@@ -171,10 +182,49 @@ export function OverviewView({
       DAILY_CATHOLIC_READINGS.length) %
     DAILY_CATHOLIC_READINGS.length;
   const currentReading = DAILY_CATHOLIC_READINGS[readingIdx];
-  const selectedReadingDate = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() + readingOffset
+  const selectedReadingDate = useMemo(
+    () => new Date(now.getFullYear(), now.getMonth(), now.getDate() + readingOffset),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dayOfYear, readingOffset]
+  );
+  const selectedReadingDateIso = toLocalIsoDate(selectedReadingDate);
+  const [liveReading, setLiveReading] = useState<DailyLiturgyPayload | null>(
+    () => getCachedDailyReading(selectedReadingDateIso) ?? null
+  );
+  const [syncingReading, setSyncingReading] = useState(false);
+
+  useEffect(() => {
+    const cached = getCachedDailyReading(selectedReadingDateIso) ?? null;
+    setLiveReading(cached);
+
+    const runSync = async (force = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (!force && !isReadingStale(getCachedDailyReading(selectedReadingDateIso))) return;
+      setSyncingReading(true);
+      try {
+        const res = await syncDailyReadingsWindow(selectedReadingDateIso, { forceRefresh: force });
+        if (res) setLiveReading(res);
+      } finally {
+        setSyncingReading(false);
+      }
+    };
+
+    void runSync(false);
+    const interval = window.setInterval(() => void runSync(true), DAILY_READINGS_SYNC_INTERVAL_MS);
+    const unsub = subscribeDailyReadingsCache((cache) => {
+      if (cache[selectedReadingDateIso]) {
+        setLiveReading(cache[selectedReadingDateIso]);
+      }
+    });
+    return () => {
+      window.clearInterval(interval);
+      unsub();
+    };
+  }, [selectedReadingDateIso]);
+
+  const readingLinks = useMemo(
+    () => buildDailyReadingsLinks(selectedReadingDateIso),
+    [selectedReadingDateIso]
   );
   const selectedMonthDayKey = `${String(selectedReadingDate.getMonth() + 1).padStart(2, '0')}-${String(
     selectedReadingDate.getDate()
@@ -390,11 +440,11 @@ export function OverviewView({
                   </h2>
                 </div>
               </div>
-              {onOpenTab && Boolean(activeMember?.isAdmin) && !isSystemAdminMember(activeMember) && (
+              {onOpenTab && Boolean(activeMember?.isAdmin) && (
                 <button
                   type="button"
                   onClick={() => onOpenTab('analytics')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
                 >
                   <span>View Finances</span>
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -475,7 +525,7 @@ export function OverviewView({
                     )
                   ) : (
                     <span className="text-slate-500 dark:text-slate-400">
-                      {Boolean(activeMember?.isAdmin) && !isSystemAdminMember(activeMember)
+                      {Boolean(activeMember?.isAdmin)
                         ? 'Configure a monthly budget cap in Spending Analytics or Settings'
                         : 'Monthly budget cap is managed by the Household Admin'}
                     </span>
@@ -1034,7 +1084,7 @@ export function OverviewView({
                       month: 'short',
                       day: 'numeric',
                     })}{' '}
-                    · {currentReading.liturgicalContext}
+                    · {liveReading?.liturgicalTitle || currentReading.liturgicalContext}
                   </p>
                   <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                     📖 Daily Catholic Readings &amp; Saint of the Day
@@ -1042,7 +1092,24 @@ export function OverviewView({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSyncingReading(true);
+                    void syncDailyReadingsWindow(selectedReadingDateIso, { forceRefresh: true })
+                      .then((res) => {
+                        if (res) setLiveReading(res);
+                      })
+                      .finally(() => setSyncingReading(false));
+                  }}
+                  disabled={syncingReading}
+                  title="Synchronize today's Catholic readings"
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-slate-700 disabled:opacity-60 whitespace-nowrap"
+                >
+                  <RefreshCw className={`h-3 w-3 ${syncingReading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>{syncingReading ? 'Syncing' : 'Sync'}</span>
+                </button>
                 {onOpenDailyReadings && (
                   <button
                     type="button"
@@ -1103,44 +1170,83 @@ export function OverviewView({
             </div>
 
             <div className="p-6 space-y-4">
-              {/* Mass Readings Breakdown */}
+              {/* Mass Readings Breakdown (Synced live when online, cached offline) */}
               <div className="space-y-3">
                 <div>
                   <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">
-                    📜 First Reading · {currentReading.firstReadingCitation}
+                    📜 First Reading · {liveReading?.firstReading.citation || currentReading.firstReadingCitation}
                   </p>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                    &ldquo;{currentReading.firstReadingText}&rdquo;
+                  <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300 line-clamp-4">
+                    &ldquo;{liveReading?.firstReading.text || currentReading.firstReadingText}&rdquo;
                   </p>
                 </div>
 
                 <div className="border-t border-amber-100 dark:border-slate-800 pt-2.5">
                   <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">
-                    🎵 Responsorial Psalm · {currentReading.psalmCitation}
+                    🎵 Responsorial Psalm · {liveReading?.psalm.citation || currentReading.psalmCitation}
                   </p>
                   <p className="mt-0.5 text-xs italic text-slate-700 dark:text-slate-300">
-                    R. {currentReading.psalmResponse}
+                    {liveReading?.psalm.response
+                      ? `R. ${liveReading.psalm.response}`
+                      : liveReading?.psalm.text
+                      ? liveReading.psalm.text.slice(0, 180)
+                      : `R. ${currentReading.psalmResponse}`}
                   </p>
                 </div>
 
-                {currentReading.secondReadingCitation && currentReading.secondReadingText && (
+                {(liveReading ? liveReading.secondReading : currentReading.secondReadingCitation && currentReading.secondReadingText) && (
                   <div className="border-t border-amber-100 dark:border-slate-800 pt-2.5">
                     <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">
-                      ✉️ Second Reading · {currentReading.secondReadingCitation}
+                      ✉️ Second Reading · {liveReading?.secondReading?.citation || currentReading.secondReadingCitation}
                     </p>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
-                      &ldquo;{currentReading.secondReadingText}&rdquo;
+                    <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300 line-clamp-3">
+                      &ldquo;{liveReading?.secondReading?.text || currentReading.secondReadingText}&rdquo;
                     </p>
                   </div>
                 )}
 
                 <div className="border-t border-amber-100 dark:border-slate-800 pt-2.5">
                   <p className="font-display text-sm font-bold text-amber-900 dark:text-amber-200">
-                    ✝️ Gospel · {currentReading.gospelCitation}
+                    ✝️ Gospel · {liveReading?.gospel.citation || currentReading.gospelCitation}
                   </p>
-                  <blockquote className="mt-1 text-sm leading-relaxed text-slate-800 dark:text-slate-200 italic">
-                    &ldquo;{currentReading.gospelText}&rdquo;
+                  <blockquote className="mt-1 text-sm leading-relaxed text-slate-800 dark:text-slate-200 italic line-clamp-4">
+                    &ldquo;{liveReading?.gospel.text || currentReading.gospelText}&rdquo;
                   </blockquote>
+                </div>
+              </div>
+
+              {/* Official Daily Readings Links & Sync Status */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-950/20 px-3.5 py-2.5 text-xs">
+                <span className="text-slate-600 dark:text-slate-400">
+                  {liveReading?.syncedAt
+                    ? `Auto-synced ${new Date(liveReading.syncedAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })} (every 30m)`
+                    : 'Daily Readings Links'}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={liveReading?.usccbLink || readingLinks.usccbLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-amber-900 hover:underline dark:text-amber-300"
+                  >
+                    <span>USCCB Daily Readings</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                    ·
+                  </span>
+                  <a
+                    href={liveReading?.universalisLink || readingLinks.universalisLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-teal-800 hover:underline dark:text-teal-300"
+                  >
+                    <span>Universalis Mass</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
                 </div>
               </div>
 
