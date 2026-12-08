@@ -507,6 +507,9 @@ export function normalizeHubState(
       socialPosts: Array.isArray(parsed.socialPosts)
         ? parsed.socialPosts
         : defaults.socialPosts ?? [],
+      meetings: Array.isArray(parsed.meetings)
+        ? parsed.meetings
+        : defaults.meetings ?? [],
       preferences: {
         householdId: resolvedHouseholdId,
         currency: parsed.preferences?.currency ?? 'UGX',
@@ -568,6 +571,13 @@ function buildCompactStateForStorage(state: HubState): HubState {
     socialPosts: state.socialPosts?.map((p) => ({
       ...p,
       photoUrl: p.photoUrl && p.photoUrl.length > 8000 ? undefined : p.photoUrl,
+    })),
+    meetings: state.meetings?.map((m) => ({
+      ...m,
+      documents: m.documents?.map((d) => ({
+        ...d,
+        dataUrl: d.dataUrl && d.dataUrl.length > 8000 ? '' : d.dataUrl,
+      })),
     })),
     requests: state.requests.map((req) => ({
       ...req,

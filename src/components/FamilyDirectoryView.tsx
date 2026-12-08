@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Pencil,
   Phone,
+  PhoneCall,
   Plus,
   RefreshCw,
   Save,
@@ -18,6 +19,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -72,6 +74,7 @@ interface FamilyDirectoryViewProps {
   firebaseUserEmail?: string;
   onConnectFirebaseCloudSync?: () => Promise<void>;
   onDisconnectFirebaseCloudSync?: () => Promise<void>;
+  onStartVideoCall?: (member: FamilyMember, mode?: 'audio' | 'video') => void;
 }
 
 const ROLES: FamilyMember['role'][] = [
@@ -151,6 +154,7 @@ export function FamilyDirectoryView({
   firebaseUserEmail,
   onConnectFirebaseCloudSync,
   onDisconnectFirebaseCloudSync,
+  onStartVideoCall,
 }: FamilyDirectoryViewProps) {
   const [cloudConnecting, setCloudConnecting] = useState(false);
   const [search, setSearch] = useState('');
@@ -1767,8 +1771,42 @@ export function FamilyDirectoryView({
                     )}
                   </div>
 
-                  {/* Hyperlinked Contacts (Call, Text, WhatsApp) */}
-                  <div className="space-y-2 text-xs text-slate-600 dark:text-slate-400">
+                  {/* Primary Contact & In-App Call Actions */}
+                  <div className="space-y-2.5 text-xs text-slate-600 dark:text-slate-400">
+                    {onStartVideoCall && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200/70 dark:border-teal-900/60 bg-teal-50/50 dark:bg-teal-950/30 px-3 py-2">
+                        <span className="text-[11px] font-semibold text-teal-900 dark:text-teal-200">
+                          In-App Direct Call
+                        </span>
+                        {member.id === propActiveMember?.id ? (
+                          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            Active Profile
+                          </span>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onStartVideoCall(member, 'audio')}
+                              aria-label={`Start in-app audio call with ${member.name}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-teal-300 dark:border-teal-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-900 hover:text-white dark:hover:bg-teal-700 transition-colors whitespace-nowrap"
+                            >
+                              <PhoneCall className="h-3 w-3" aria-hidden="true" />
+                              <span>Audio Call</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onStartVideoCall(member, 'video')}
+                              aria-label={`Start in-app video call with ${member.name}`}
+                              className="inline-flex items-center gap-1 rounded-md bg-teal-900 dark:bg-teal-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 dark:hover:bg-teal-600 transition-colors whitespace-nowrap"
+                            >
+                              <Video className="h-3 w-3" aria-hidden="true" />
+                              <span>Video Call</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <p className="flex items-center gap-2 min-w-0">
                       <Mail className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
                       <span className="truncate font-medium text-slate-700 dark:text-slate-300">
@@ -1804,7 +1842,7 @@ export function FamilyDirectoryView({
                                   className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200 hover:border-teal-800 dark:hover:border-teal-600 hover:bg-teal-900 dark:hover:bg-teal-700 hover:text-white transition-colors"
                                 >
                                   <Phone className="h-3 w-3" aria-hidden="true" />
-                                  <span>Call</span>
+                                  <span>Phone</span>
                                 </a>
                               )}
                               {smsHref && (

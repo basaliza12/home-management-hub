@@ -4,6 +4,7 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -426,6 +427,156 @@ async function startServer() {
       delivered: false,
       error: 'External email sending has been disabled for household members.',
     });
+  });
+
+  app.post('/api/gemini/meeting-summary', async (req, res) => {
+    const { title, date, agenda, attendees, notes, familyMembers } = req.body || {};
+    try {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey) {
+        res.status(500).json({ ok: false, error: 'Gemini API key is not configured in environment secrets.' });
+        return;
+      }
+      const { Type } = await import('@google/genai');
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          }
+        }
+      });
+
+      const meetingDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
+        ? date
+        : new Date().toISOString().slice(0, 10);
+      const memberList = Array.isArray(familyMembers) && familyMembers.length > 0
+        ? familyMembers.map((m: unknown) => String(m)).join(', ')
+        : 'Head of Household';
+      const attendeesList = Array.isArray(attendees) && attendees.length > 0
+        ? attendees.map((a: { name?: string; status?: string }) => `${a.name || 'Member'} (${a.status || 'Present'})`).join(', ')
+        : 'None marked';
+
+      const prompt = `You are an expert executive committee recorder. Generate a professional meeting minutes summary AND extract concrete, assignable action items based on the following details:
+Meeting Title: ${title || 'Committee Meeting'}
+Meeting Date: ${meetingDate}
+Agenda: ${agenda || 'General Committee Matters'}
+Household Members Available for Assignment: ${memberList}
+Attendees: ${attendeesList}
+Meeting Notes / Raw Discussions:
+${notes || 'No raw notes provided.'}
+
+For the "summary" field, write structured, professional meeting minutes covering:
+1. Executive Summary
+2. Key Discussions & Decisions Made
+3. Action Items & Assignees
+4. Next Steps / Closing Notes
+
+For the "actionItems" array, extract every actionable follow-up or task discussed in the agenda or notes (or clear next steps if few are explicit). Match "assignedTo" to the closest name in Household Members Available for Assignment (defaulting to the first present attendee or Head of Household if unspecified). Set "category" strictly to one of: "Cleaning", "Maintenance", "Errands", "School", "Garden", "Kitchen". Set "priority" strictly to one of: "High", "Medium", "Low". Set "dueDate" in YYYY-MM-DD format (on or after ${meetingDate}).`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          systemInstruction: 'You write concise, polished executive committee meeting minutes and extract structured household action items as JSON.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: {
+                type: Type.STRING,
+                description: 'Full structured executive meeting minutes summary.',
+              },
+              actionItems: {
+                type: Type.ARRAY,
+                description: 'Concrete action items extracted from the meeting to add to the household task manager.',
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: {
+                      type: Type.STRING,
+                      description: 'Short, actionable task title.',
+                    },
+                    assignedTo: {
+                      type: Type.STRING,
+                      description: 'Assigned household member name.',
+                    },
+                    category: {
+                      type: Type.STRING,
+                      description: 'One of: Cleaning, Maintenance, Errands, School, Garden, Kitchen.',
+                    },
+                    priority: {
+                      type: Type.STRING,
+                      description: 'One of: High, Medium, Low.',
+                    },
+                    dueDate: {
+                      type: Type.STRING,
+                      description: 'Due date in YYYY-MM-DD format.',
+                    },
+                    notes: {
+                      type: Type.STRING,
+                      description: 'Brief context from the meeting notes.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const rawText = (response.text || '').trim();
+      let summaryText = 'Summary generation completed.';
+      let rawItems: Array<Record<string, unknown>> = [];
+
+      try {
+        const parsed = JSON.parse(rawText) as {
+          summary?: string;
+          actionItems?: Array<Record<string, unknown>>;
+        };
+        if (typeof parsed.summary === 'string' && parsed.summary.trim()) {
+          summaryText = parsed.summary.trim();
+        }
+        if (Array.isArray(parsed.actionItems)) {
+          rawItems = parsed.actionItems;
+        }
+      } catch {
+        if (rawText) {
+          summaryText = rawText;
+        }
+      }
+
+      const validCategories = new Set(['Cleaning', 'Maintenance', 'Errands', 'School', 'Garden', 'Kitchen']);
+      const validPriorities = new Set(['High', 'Medium', 'Low']);
+      const fallbackDue = new Date(`${meetingDate}T12:00:00Z`);
+      fallbackDue.setUTCDate(fallbackDue.getUTCDate() + 3);
+      const fallbackDueStr = fallbackDue.toISOString().slice(0, 10);
+
+      const actionItems = rawItems
+        .filter((item) => typeof item.title === 'string' && item.title.trim().length > 0)
+        .slice(0, 12)
+        .map((item, idx) => {
+          const catRaw = String(item.category || 'Errands').trim();
+          const prioRaw = String(item.priority || 'Medium').trim();
+          const dueRaw = String(item.dueDate || '').trim();
+          return {
+            id: `act-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+            title: String(item.title).trim(),
+            assignedTo: String(item.assignedTo || 'Head of Household').trim(),
+            category: validCategories.has(catRaw) ? catRaw : 'Errands',
+            priority: validPriorities.has(prioRaw) ? prioRaw : 'Medium',
+            dueDate: /^\d{4}-\d{2}-\d{2}$/.test(dueRaw) ? dueRaw : fallbackDueStr,
+            notes: typeof item.notes === 'string' && item.notes.trim() ? item.notes.trim() : undefined,
+          };
+        });
+
+      res.json({ ok: true, summary: summaryText, actionItems });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to generate AI meeting summary.',
+      });
+    }
   });
 
   const isProd = process.env.NODE_ENV === 'production';

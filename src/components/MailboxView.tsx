@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, Mail, MailOpen, PenSquare, Search, Send, Star, Trash2 } from 'lucide-react';
+import { Check, Copy, ExternalLink, Mail, MailOpen, PenSquare, PhoneCall, Search, Send, Star, Trash2, Video } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { FamilyMember, MailboxMessage } from '../types/hub';
 import {
@@ -25,6 +25,7 @@ interface MailboxViewProps {
   onDeleteMessage: (id: string) => void;
   onAcceptInvitationLink?: (token: string, memberId?: string) => void;
   onReportError?: (error: unknown, options?: NormalizeErrorOptions) => AppError;
+  onStartVideoCall?: (member: FamilyMember, mode?: 'audio' | 'video') => void;
 }
 
 function formatMailboxLabel(m: FamilyMember): string {
@@ -59,6 +60,7 @@ export function MailboxView({
   onDeleteMessage,
   onAcceptInvitationLink,
   onReportError,
+  onStartVideoCall,
 }: MailboxViewProps) {
   const viewerId = activeMemberId ?? members[0]?.id ?? 'mem-1';
   const [folder, setFolder] = useState<'inbox' | 'sent' | 'starred'>('inbox');
@@ -494,6 +496,36 @@ export function MailboxView({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {onStartVideoCall && (() => {
+                    const senderMember = members.find(
+                      (m) => m.id === selectedMessage.fromMemberId
+                    );
+                    if (!senderMember || senderMember.id === viewerId) return null;
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onStartVideoCall(senderMember, 'audio')}
+                          aria-label={`Audio call ${senderMember.name}`}
+                          title={`In-app audio call ${senderMember.name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/60 px-2 py-1 text-[11px] font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-900 hover:text-white dark:hover:bg-teal-700 transition-colors"
+                        >
+                          <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span className="hidden sm:inline">Call</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onStartVideoCall(senderMember, 'video')}
+                          aria-label={`Video call ${senderMember.name}`}
+                          title={`In-app video call ${senderMember.name}`}
+                          className="inline-flex items-center gap-1 rounded-md bg-teal-900 dark:bg-teal-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 dark:hover:bg-teal-600 transition-colors"
+                        >
+                          <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span className="hidden sm:inline">Video</span>
+                        </button>
+                      </>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => onToggleStar(selectedMessage.id)}

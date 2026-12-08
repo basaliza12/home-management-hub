@@ -12,6 +12,7 @@ import {
   Lock,
   MapPin,
   Pencil,
+  PhoneCall,
   Plus,
   Search,
   Settings,
@@ -21,6 +22,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
@@ -123,6 +125,7 @@ interface AdminDashboardProps {
     residenceNotes?: string;
     mustChangePin?: boolean;
   }) => Promise<{ householdId: string; adminMember: FamilyMember; tempPin?: string }>;
+  onStartVideoCall?: (member: FamilyMember, mode?: 'audio' | 'video') => void;
 }
 
 type AdminSection = 'users' | 'audit' | 'config';
@@ -160,6 +163,7 @@ export function AdminDashboard({
   onSetMemberPin,
   onPublishCleanProductionState,
   onRegisterHousehold,
+  onStartVideoCall,
 }: AdminDashboardProps) {
   const [activeSection, setActiveSection] = useState<AdminSection>('users');
 
@@ -1464,6 +1468,28 @@ export function AdminDashboard({
 
                     {/* Quick Admin Actions */}
                     <div className="flex flex-wrap items-center gap-2 self-start">
+                      {onStartVideoCall && member.id !== activeMember.id && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onStartVideoCall(member, 'audio')}
+                            aria-label={`Start in-app audio call with ${member.name}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-900 hover:text-white dark:border-teal-700 dark:bg-teal-950/60 dark:text-teal-200 dark:hover:bg-teal-700 transition-colors"
+                          >
+                            <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
+                            Audio Call
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onStartVideoCall(member, 'video')}
+                            aria-label={`Start in-app video call with ${member.name}`}
+                            className="inline-flex items-center gap-1 rounded-lg bg-teal-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 dark:bg-teal-700 dark:hover:bg-teal-600 transition-colors"
+                          >
+                            <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                            Video Call
+                          </button>
+                        </>
+                      )}
                       {waLink && (
                         <a
                           href={waLink}

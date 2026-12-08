@@ -6,11 +6,13 @@ import {
   LogOut,
   Menu,
   Moon,
+  PhoneCall,
   RefreshCw,
   Search,
   Settings,
   Sun,
   Trash2,
+  Video,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -64,6 +66,8 @@ interface TopBarProps {
   globalSearch?: string;
   onGlobalSearchChange?: (q: string) => void;
   searchSummary?: { tab: ActiveTab; label: string; count: number }[];
+  familyMembers?: FamilyMember[];
+  onStartVideoCall?: (member: FamilyMember, mode?: 'audio' | 'video') => void;
 }
 
 const TAB_LABELS: Record<ActiveTab, string> = {
@@ -77,6 +81,7 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   meals: '🍽️ Household Meal Planner',
   tasks: '✅ Household Task Management',
   calendar: '📅 Family Calendar & Events',
+  meetings: '📅 Committee Meetings & AI Minutes',
   ledger: '📒 Ledger Accounts',
   analytics: '📊 Spending Analytics & Budgets',
   calculator: '🧮 Household Calculator',
@@ -114,14 +119,18 @@ export function TopBar({
   globalSearch = '',
   onGlobalSearchChange,
   searchSummary = [],
+  familyMembers = [],
+  onStartVideoCall,
 }: TopBarProps) {
   const [offlineInfoOpen, setOfflineInfoOpen] = useState(false);
   const [syncPopoverOpen, setSyncPopoverOpen] = useState(false);
+  const [callMenuOpen, setCallMenuOpen] = useState(false);
   const [deviceNameDraft, setDeviceNameDraft] = useState(currentDeviceName);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const offlineRef = useRef<HTMLDivElement>(null);
   const syncRef = useRef<HTMLDivElement>(null);
+  const callMenuRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -155,6 +164,9 @@ export function TopBar({
       }
       if (syncRef.current && !syncRef.current.contains(e.target as Node)) {
         setSyncPopoverOpen(false);
+      }
+      if (callMenuRef.current && !callMenuRef.current.contains(e.target as Node)) {
+        setCallMenuOpen(false);
       }
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
@@ -310,6 +322,78 @@ export function TopBar({
               )}
             </div>
           )}
+
+          {onStartVideoCall && familyMembers && familyMembers.length > 0 && (
+            <div ref={callMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setCallMenuOpen((v) => !v)}
+                aria-label="Start audio or video call"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-900 transition hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-200 dark:hover:bg-teal-900/60"
+              >
+                <Video className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Call</span>
+              </button>
+
+              {callMenuOpen && (
+                <div className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+                  <div className="flex items-center justify-between border-b border-slate-100 px-2.5 py-1.5 pb-2 dark:border-slate-800">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                      📞 In-App Secure Call
+                    </span>
+                    <span className="text-[10px] text-teal-600 dark:text-teal-400 font-mono">HD P2P</span>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto py-1 divide-y divide-slate-50 dark:divide-slate-800">
+                    {familyMembers
+                      .filter((m) => m.id !== activeMember?.id)
+                      .map((member) => (
+                        <div
+                          key={member.id}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition hover:bg-teal-50/70 dark:hover:bg-slate-800/80"
+                        >
+                          <MemberAvatar member={member} size="sm" showOnlineStatus />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-semibold text-slate-900 dark:text-slate-100">
+                              {member.name}
+                            </p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                              {member.role}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCallMenuOpen(false);
+                                onStartVideoCall(member, 'audio');
+                              }}
+                              aria-label={`Audio call ${member.name}`}
+                              title={`Audio Call ${member.name}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 text-teal-800 dark:text-teal-300 hover:bg-teal-800 hover:text-white transition-colors"
+                            >
+                              <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCallMenuOpen(false);
+                                onStartVideoCall(member, 'video');
+                              }}
+                              aria-label={`Video call ${member.name}`}
+                              title={`Video Call ${member.name}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-teal-800 text-white hover:bg-teal-700 transition-colors"
+                            >
+                              <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {!isOnline && (
             <div ref={offlineRef} className="relative">
               <button

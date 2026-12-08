@@ -20,6 +20,7 @@ import {
   Sun,
   Users,
   UtensilsCrossed,
+  Video,
   X,
 } from 'lucide-react';
 import { AccentTheme, ActiveTab, ColorMode, FamilyMember } from '../types/hub';
@@ -181,6 +182,12 @@ export function SidebarNav({
           icon: Receipt,
           iconColorClass: 'text-blue-600',
           badgeCount: badges.pendingBills,
+        },
+        {
+          id: 'meetings',
+          label: 'Committee Meetings',
+          icon: Video,
+          iconColorClass: 'text-teal-600',
         },
       ],
     },

@@ -4,11 +4,13 @@ import {
   ImagePlus,
   Megaphone,
   MessageCircle,
+  PhoneCall,
   Pin,
   Plus,
   Send,
   Sparkles,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -36,6 +38,7 @@ interface FamilySocialViewProps {
   onAddAnnouncement: (input: Omit<FamilyAnnouncement, 'id' | 'createdAt'>) => void;
   onTogglePinAnnouncement: (id: string) => void;
   onDeleteAnnouncement: (id: string) => void;
+  onStartVideoCall?: (member: FamilyMember, mode?: 'audio' | 'video') => void;
 }
 
 const TOPICS: NonNullable<SocialPost['topic']>[] = [
@@ -82,6 +85,7 @@ export function FamilySocialView({
   onAddAnnouncement,
   onTogglePinAnnouncement,
   onDeleteAnnouncement,
+  onStartVideoCall,
 }: FamilySocialViewProps) {
   const householdRoster = useMemo(
     () => members.filter((m) => !isSystemAdminMember(m)),
@@ -589,16 +593,42 @@ export function FamilySocialView({
                     </div>
                   </div>
 
-                  {canDelete && (
-                    <button
-                      type="button"
-                      onClick={() => onDeletePost(post.id)}
-                      aria-label="Delete post"
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/50 dark:hover:text-red-400"
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onStartVideoCall && authorMember && authorMember.id !== activeMember?.id && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onStartVideoCall(authorMember, 'audio')}
+                          aria-label={`Audio call ${authorMember.name}`}
+                          title={`In-app audio call ${authorMember.name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/60 px-2 py-1 text-[11px] font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-900 hover:text-white dark:hover:bg-teal-700 transition-colors"
+                        >
+                          <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span className="hidden sm:inline">Call</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onStartVideoCall(authorMember, 'video')}
+                          aria-label={`Video call ${authorMember.name}`}
+                          title={`In-app video call ${authorMember.name}`}
+                          className="inline-flex items-center gap-1 rounded-md bg-teal-900 dark:bg-teal-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 dark:hover:bg-teal-600 transition-colors"
+                        >
+                          <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span className="hidden sm:inline">Video</span>
+                        </button>
+                      </>
+                    )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => onDeletePost(post.id)}
+                        aria-label="Delete post"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/50 dark:hover:text-red-400"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {post.content && (

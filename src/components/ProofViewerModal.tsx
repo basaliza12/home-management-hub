@@ -5,10 +5,16 @@ import { ProofAttachment } from '../types/hub';
 interface ProofViewerModalProps {
   proof: ProofAttachment | null;
   subjectLabel?: string;
+  headingLabel?: string;
   onClose: () => void;
 }
 
-export function ProofViewerModal({ proof, subjectLabel, onClose }: ProofViewerModalProps) {
+export function ProofViewerModal({
+  proof,
+  subjectLabel,
+  headingLabel = '📎 Proof of Purchase',
+  onClose,
+}: ProofViewerModalProps) {
   useEffect(() => {
     if (!proof) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -27,7 +33,7 @@ export function ProofViewerModal({ proof, subjectLabel, onClose }: ProofViewerMo
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Proof of purchase: ${proof.fileName}`}
+      aria-label={`${headingLabel}: ${proof.fileName}`}
       onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-[2px]"
     >
@@ -42,7 +48,7 @@ export function ProofViewerModal({ proof, subjectLabel, onClose }: ProofViewerMo
             </div>
             <div className="min-w-0">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
-                📎 Proof of Purchase{subjectLabel ? ` · ${subjectLabel}` : ''}
+                {headingLabel}{subjectLabel ? ` · ${subjectLabel}` : ''}
               </p>
               <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                 {proof.fileName}

@@ -99,6 +99,13 @@ function buildCompactStoreForStorage(store: MultiHouseholdStore): MultiHousehold
           ...p,
           photoUrl: p.photoUrl && p.photoUrl.length > 8000 ? undefined : p.photoUrl,
         })),
+        meetings: ws.state.meetings?.map((m) => ({
+          ...m,
+          documents: m.documents?.map((d) => ({
+            ...d,
+            dataUrl: d.dataUrl && d.dataUrl.length > 8000 ? '' : d.dataUrl,
+          })),
+        })),
         requests: ws.state.requests.map((req) => ({
           ...req,
           proofs: req.proofs?.map((pr) => ({

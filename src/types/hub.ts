@@ -508,6 +508,7 @@ export interface HubState {
   shoppingList: ShoppingItem[];
   inventory: InventoryItem[];
   socialPosts?: SocialPost[];
+  meetings?: MeetingEntry[];
   preferences: HubPreferences;
   lastCycleSyncAt: string;
   lastSyncedAt?: string;
@@ -538,6 +539,72 @@ export interface DailyLiturgyPayload {
   source: 'universalis' | 'lectionary-api' | 'offline-cache';
 }
 
+export interface MeetingAttendee {
+  memberId: string;
+  name: string;
+  status: 'Present' | 'Absent' | 'Apology';
+}
+
+export interface MeetingDocument {
+  id: string;
+  kind: 'file' | 'link' | 'whiteboard';
+  title: string;
+  fileName?: string;
+  mimeType?: string;
+  dataUrl?: string;
+  url?: string;
+  uploadedBy: string;
+  uploadedAt: string;
+  note?: string;
+}
+
+export interface WhiteboardPoint {
+  x: number;
+  y: number;
+}
+
+export interface WhiteboardStroke {
+  id: string;
+  authorId: string;
+  authorName: string;
+  tool: 'pen' | 'highlighter' | 'eraser' | 'text';
+  color: string;
+  size: number;
+  points: WhiteboardPoint[];
+  text?: string;
+  createdAt: string;
+}
+
+export interface MeetingActionItem {
+  id: string;
+  title: string;
+  assignedTo: string;
+  category: TaskCategory;
+  priority: TaskPriority;
+  dueDate: string;
+  notes?: string;
+  taskId?: string;
+}
+
+export interface MeetingEntry {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  time: string; // HH:MM
+  location: string;
+  agenda: string;
+  attendees: MeetingAttendee[];
+  notes: string;
+  aiSummary?: string;
+  extractedActionItems?: MeetingActionItem[];
+  documents?: MeetingDocument[];
+  whiteboardStrokes?: WhiteboardStroke[];
+  whiteboardUpdatedBy?: string;
+  whiteboardUpdatedAt?: string;
+  status: 'Scheduled' | 'In Progress' | 'Completed';
+  createdAt: string;
+}
+
 export type ActiveTab =
   | 'overview'
   | 'readings'
@@ -549,6 +616,7 @@ export type ActiveTab =
   | 'meals'
   | 'tasks'
   | 'calendar'
+  | 'meetings'
   | 'ledger'
   | 'analytics'
   | 'calculator'

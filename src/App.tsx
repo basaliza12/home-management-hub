@@ -21,8 +21,10 @@ import { OverviewView } from './components/OverviewView';
 import { SettingsView } from './components/SettingsView';
 import { ShoppingInventoryView } from './components/ShoppingInventoryView';
 import { SidebarNav } from './components/SidebarNav';
+import { MeetingsView } from './components/MeetingsView';
 import { TaskManagerView } from './components/TaskManagerView';
 import { TopBar } from './components/TopBar';
+import { VideoCallModal } from './components/VideoCallModal';
 import {
   createPublishedProductionState,
   DEFAULT_HOUSEHOLD_RECIPES,
@@ -110,6 +112,7 @@ import {
   LedgerTransaction,
   MailboxMessage,
   MealPlanEntry,
+  MeetingEntry,
   MemberNotification,
   MemberNotificationPrefs,
   MultiHouseholdStore,
@@ -3882,6 +3885,45 @@ export default function App() {
     }));
   };
 
+  // Committee Meetings & In-App Call State
+  const [activeCallSession, setActiveCallSession] = useState<{
+    callee: FamilyMember;
+    mode: 'audio' | 'video';
+  } | null>(null);
+
+  const handleStartInAppCall = useCallback(
+    (callee: FamilyMember, mode: 'audio' | 'video' = 'video') => {
+      setActiveCallSession({ callee, mode });
+    },
+    []
+  );
+
+  const handleAddMeeting = useCallback((meetingData: Omit<MeetingEntry, 'id' | 'createdAt'>) => {
+    const newMeeting: MeetingEntry = {
+      ...meetingData,
+      id: `meet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      meetings: [newMeeting, ...(prev.meetings || [])],
+    }));
+  }, [setState]);
+
+  const handleUpdateMeeting = useCallback((updated: MeetingEntry) => {
+    setState((prev) => ({
+      ...prev,
+      meetings: (prev.meetings || []).map((m) => (m.id === updated.id ? updated : m)),
+    }));
+  }, [setState]);
+
+  const handleDeleteMeeting = useCallback((id: string) => {
+    setState((prev) => ({
+      ...prev,
+      meetings: (prev.meetings || []).filter((m) => m.id !== id),
+    }));
+  }, [setState]);
+
   // Bills & Utilities CRUD
   const handleAddBill = (input: Omit<BillEntry, 'id' | 'createdAt'>) => {
     const newBill: BillEntry = {
@@ -4388,6 +4430,51 @@ export default function App() {
       actorName: activeMember?.name ?? 'Member',
     });
   };
+
+  const handleAddTasksFromMeeting = useCallback(
+    (inputs: Array<Omit<HouseholdTask, 'id' | 'createdAt'>>): HouseholdTask[] => {
+      if (inputs.length === 0) return [];
+      const nowIso = new Date().toISOString();
+      const nonSysMembers = stateRef.current.familyMembers.filter(
+        (m) => !isSystemAdminMember(m)
+      );
+
+      const createdTasks: HouseholdTask[] = inputs.map((input, idx) => {
+        const rawAssignee = input.assignedTo.trim().toLowerCase();
+        const matched = nonSysMembers.find(
+          (m) =>
+            m.name.trim().toLowerCase() === rawAssignee ||
+            (m.firstName && m.firstName.trim().toLowerCase() === rawAssignee) ||
+            (m.accountLabel && m.accountLabel.trim().toLowerCase() === rawAssignee) ||
+            m.name.trim().toLowerCase().includes(rawAssignee)
+        );
+        return {
+          ...input,
+          assignedTo: matched?.name ?? (input.assignedTo || nonSysMembers[0]?.name || 'Head of Household'),
+          id: `task-mtg-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          createdAt: nowIso,
+        };
+      });
+
+      setState((prev) => ({
+        ...prev,
+        tasks: [...createdTasks, ...prev.tasks],
+      }));
+
+      pushNotification({
+        category: 'task',
+        title: `${createdTasks.length} Meeting Action Item${createdTasks.length === 1 ? '' : 's'} Added`,
+        message: createdTasks.map((t) => `${t.title} (${t.assignedTo})`).slice(0, 3).join(' · '),
+        targetTab: 'tasks',
+        recipientMemberIds: 'all',
+        actorMemberId: activeMember?.id,
+        actorName: activeMember?.name ?? 'Meetings Recorder',
+      });
+
+      return createdTasks;
+    },
+    [activeMember?.id, activeMember?.name, pushNotification, setState]
+  );
 
   const buildNextRecurringTask = (task: HouseholdTask): HouseholdTask | null => {
     if (task.recurrence === 'Once') return null;
@@ -5157,6 +5244,8 @@ export default function App() {
           globalSearch={globalSearch}
           onGlobalSearchChange={setGlobalSearch}
           searchSummary={searchSummary}
+          familyMembers={visibleFamilyMembers}
+          onStartVideoCall={handleStartInAppCall}
         />
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
@@ -5208,6 +5297,7 @@ export default function App() {
               onAddAnnouncement={handleAddAnnouncement}
               onTogglePinAnnouncement={handleTogglePinAnnouncement}
               onDeleteAnnouncement={handleDeleteAnnouncement}
+              onStartVideoCall={handleStartInAppCall}
             />
           )}
 
@@ -5230,6 +5320,7 @@ export default function App() {
               firebaseUserEmail={firebaseUser?.email ?? undefined}
               onConnectFirebaseCloudSync={handleConnectFirebaseCloudSync}
               onDisconnectFirebaseCloudSync={handleDisconnectFirebaseCloudSync}
+              onStartVideoCall={handleStartInAppCall}
             />
           )}
 
@@ -5246,6 +5337,7 @@ export default function App() {
               onDeleteMessage={handleDeleteMessage}
               onAcceptInvitationLink={handleAcceptInvitationLink}
               onReportError={reportError}
+              onStartVideoCall={handleStartInAppCall}
             />
           )}
 
@@ -5346,6 +5438,22 @@ export default function App() {
               globalSearch={globalSearch}
               onAddEvent={handleAddEvent}
               onDeleteEvent={handleDeleteEvent}
+            />
+          )}
+
+          {activeTab === 'meetings' && (
+            <MeetingsView
+              meetings={state.meetings || []}
+              familyMembers={visibleFamilyMembers}
+              activeMember={activeMember}
+              existingTasks={state.tasks}
+              currency={state.preferences.currency}
+              onAddMeeting={handleAddMeeting}
+              onUpdateMeeting={handleUpdateMeeting}
+              onDeleteMeeting={handleDeleteMeeting}
+              onAddTasksFromMeeting={handleAddTasksFromMeeting}
+              onOpenTasksTab={() => setActiveTab('tasks')}
+              onStartVideoCall={handleStartInAppCall}
             />
           )}
 
@@ -5477,6 +5585,7 @@ export default function App() {
               onSetMemberPin={handleSetMemberPin}
               onPublishCleanProductionState={handlePublishCleanProductionState}
               onRegisterHousehold={isSysAdmin ? handleRegisterHousehold : undefined}
+              onStartVideoCall={handleStartInAppCall}
             />
           )}
         </main>
@@ -5586,6 +5695,15 @@ export default function App() {
             );
           })}
         </div>
+      )}
+
+      {activeCallSession && activeMember && (
+        <VideoCallModal
+          caller={activeMember}
+          callee={activeCallSession.callee}
+          initialMode={activeCallSession.mode}
+          onEndCall={() => setActiveCallSession(null)}
+        />
       )}
     </div>
   );
