@@ -126,11 +126,13 @@ import {
 } from './types/hub';
 import {
   addDaysToLocalDateKey,
+  calculateRequestTotalAmount,
   forceTriggerRecurringCycles,
   formatDueDateForMonth,
   formatMoney,
   PRIMARY_HOUSEHOLD_ID,
   resolveBillResponsibleMember,
+  resolveRequestCosts,
   syncApprovedRequestsToShoppingList,
   syncRecurringCycles,
   toLocalDateKey,
@@ -3607,8 +3609,19 @@ export default function App() {
     input: Omit<HouseholdRequest, 'id' | 'createdAt' | 'updatedAt'>
   ) => {
     const nowIso = new Date().toISOString();
+    const qtyStr = input.quantity.trim() || '1 unit';
+    const hasUnitCost = typeof input.unitCost === 'number' && Number.isFinite(input.unitCost);
+    const resolvedUnitCost = hasUnitCost
+      ? Math.max(0, input.unitCost!)
+      : resolveRequestCosts({ quantity: qtyStr, estimatedCost: input.estimatedCost }).unitCost;
+    const resolvedTotal = hasUnitCost
+      ? calculateRequestTotalAmount(qtyStr, resolvedUnitCost)
+      : Math.max(0, Number(input.estimatedCost) || 0);
     const newReq: HouseholdRequest = {
       ...input,
+      quantity: qtyStr,
+      unitCost: resolvedUnitCost,
+      estimatedCost: resolvedTotal,
       id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -3836,6 +3849,7 @@ export default function App() {
     patch: {
       item: string;
       quantity: string;
+      unitCost: number;
       estimatedCost: number;
       priority: RequestPriority;
       notes: string;
@@ -3856,6 +3870,9 @@ export default function App() {
       return;
     }
     const nowIso = new Date().toISOString();
+    const nextQty = patch.quantity.trim() || targetReq.quantity;
+    const nextUnitCost = Math.max(0, Number(patch.unitCost) || 0);
+    const nextTotal = calculateRequestTotalAmount(nextQty, nextUnitCost);
 
     setState((prev) => ({
       ...prev,
@@ -3864,8 +3881,9 @@ export default function App() {
           ? {
               ...r,
               item: patch.item.trim() || r.item,
-              quantity: patch.quantity.trim() || r.quantity,
-              estimatedCost: Math.max(0, Number(patch.estimatedCost) || 0),
+              quantity: nextQty,
+              unitCost: nextUnitCost,
+              estimatedCost: nextTotal,
               priority: patch.priority,
               notes: patch.notes.trim(),
               status: 'Needed',

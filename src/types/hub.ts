@@ -32,6 +32,7 @@ export interface HouseholdRequest {
   category: HouseholdCategory;
   item: string;
   quantity: string;
+  unitCost?: number;
   estimatedCost: number;
   priority: RequestPriority;
   status: RequestStatus;

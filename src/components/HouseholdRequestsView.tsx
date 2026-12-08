@@ -30,7 +30,14 @@ import {
   RequestStatus,
 } from '../types/hub';
 import { ExportFormat, exportTableData } from '../utils/exportReport';
-import { formatMoney, readFileAsProofAttachment, toLocalDateKey } from '../utils/storage';
+import {
+  calculateRequestTotalAmount,
+  formatMoney,
+  parseRequestQuantityNumber,
+  readFileAsProofAttachment,
+  resolveRequestCosts,
+  toLocalDateKey,
+} from '../utils/storage';
 import { AppError, ErrorDisplay, normalizeAppError, NormalizeErrorOptions } from './ErrorDisplay';
 import { ExportFormatButton } from './ExportFormatButton';
 import { ProofViewerModal } from './ProofViewerModal';
@@ -52,6 +59,7 @@ interface HouseholdRequestsViewProps {
     patch: {
       item: string;
       quantity: string;
+      unitCost: number;
       estimatedCost: number;
       priority: RequestPriority;
       notes: string;
@@ -163,7 +171,7 @@ export function HouseholdRequestsView({
   const [amendingRequestId, setAmendingRequestId] = useState<string | null>(null);
   const [amendItem, setAmendItem] = useState('');
   const [amendQty, setAmendQty] = useState('');
-  const [amendCost, setAmendCost] = useState('');
+  const [amendUnitCost, setAmendUnitCost] = useState('');
   const [amendPriority, setAmendPriority] = useState<RequestPriority>('Normal');
   const [amendNotes, setAmendNotes] = useState('');
 
@@ -174,7 +182,7 @@ export function HouseholdRequestsView({
   const [itemDropdownOpen, setItemDropdownOpen] = useState(false);
   const itemComboboxRef = useRef<HTMLDivElement>(null);
   const [formQuantity, setFormQuantity] = useState('1 unit');
-  const [formCost, setFormCost] = useState('');
+  const [formUnitCost, setFormUnitCost] = useState('');
   const [formPriority, setFormPriority] = useState<RequestPriority>('Normal');
   const householdMembers = useMemo(
     () => members.filter((m) => m.role !== 'System Administrator' && m.id !== 'mem-admin'),
@@ -260,13 +268,27 @@ export function HouseholdRequestsView({
     setItemDropdownOpen(false);
   };
 
+  const formQtyCount = useMemo(() => parseRequestQuantityNumber(formQuantity), [formQuantity]);
+  const formUnitCostNum = Math.max(0, Number(formUnitCost) || 0);
+  const formCalculatedTotal = useMemo(
+    () => calculateRequestTotalAmount(formQuantity, formUnitCostNum),
+    [formQuantity, formUnitCostNum]
+  );
+
+  const amendQtyCount = useMemo(() => parseRequestQuantityNumber(amendQty), [amendQty]);
+  const amendUnitCostNum = Math.max(0, Number(amendUnitCost) || 0);
+  const amendCalculatedTotal = useMemo(
+    () => calculateRequestTotalAmount(amendQty, amendUnitCostNum),
+    [amendQty, amendUnitCostNum]
+  );
+
   const handleOpenAddModal = () => {
     setFormCategory('Kitchen');
     setFormItem(HOUSEHOLD_CATALOG.Kitchen[0] ?? '');
     setFormItemQuery('');
     setItemDropdownOpen(false);
     setFormQuantity('1 unit');
-    setFormCost('');
+    setFormUnitCost('');
     setFormPriority('Normal');
     setFormNotes('');
     setIsAddModalOpen(true);
@@ -293,17 +315,22 @@ export function HouseholdRequestsView({
       onSaveCustomRequestItem?.(formCategory, resolvedItem);
     }
 
+    const qtyStr = formQuantity.trim() || '1 unit';
+    const unitCostVal = Math.max(0, Number(formUnitCost) || 0);
+    const totalAmountVal = calculateRequestTotalAmount(qtyStr, unitCostVal);
+
     onAddRequest({
       category: formCategory,
       item: resolvedItem,
-      quantity: formQuantity.trim() || '1 unit',
-      estimatedCost: Math.max(0, Number(formCost) || 0),
+      quantity: qtyStr,
+      unitCost: unitCostVal,
+      estimatedCost: totalAmountVal,
       priority: formPriority,
       status: 'Needed',
       requestedBy: formRequestedBy.trim() || activeMember?.name || 'Household',
       notes: formNotes.trim(),
     });
-    setFormCost('');
+    setFormUnitCost('');
     setFormNotes('');
     setFormItemQuery('');
     setIsAddModalOpen(false);
@@ -371,6 +398,7 @@ export function HouseholdRequestsView({
       category,
       item,
       quantity: '1 unit',
+      unitCost: 0,
       estimatedCost: 0,
       priority: 'Normal',
       status: 'Needed',
@@ -412,7 +440,7 @@ export function HouseholdRequestsView({
     setAmendingRequestId(req.id);
     setAmendItem(req.item);
     setAmendQty(req.quantity);
-    setAmendCost(String(req.estimatedCost));
+    setAmendUnitCost(String(resolveRequestCosts(req).unitCost));
     setAmendPriority(req.priority);
     setAmendNotes(req.notes);
   };
@@ -430,10 +458,14 @@ export function HouseholdRequestsView({
     }
     try {
       setRequestError(null);
+      const nextQty = amendQty.trim() || req.quantity;
+      const nextUnitCost = Math.max(0, Number(amendUnitCost) || 0);
+      const nextTotalAmount = calculateRequestTotalAmount(nextQty, nextUnitCost);
       onAmendResubmit(req.id, {
         item: amendItem.trim() || req.item,
-        quantity: amendQty.trim() || req.quantity,
-        estimatedCost: Math.max(0, Number(amendCost) || 0),
+        quantity: nextQty,
+        unitCost: nextUnitCost,
+        estimatedCost: nextTotalAmount,
         priority: amendPriority,
         notes: amendNotes.trim(),
       });
@@ -523,13 +555,23 @@ export function HouseholdRequestsView({
     }
   };
 
+  const filteredTotalAmount = useMemo(
+    () =>
+      filteredRequests.reduce(
+        (sum, r) => sum + resolveRequestCosts(r).totalAmount,
+        0
+      ),
+    [filteredRequests]
+  );
+
   const handleExportRequests = (format: ExportFormat) => {
     const headers = [
       'Category',
       'Item',
       'Requestor',
       'Quantity',
-      'Estimated Cost',
+      'Unit Cost',
+      'Total Amount',
       'Priority',
       'Status',
       'Validated By',
@@ -540,22 +582,26 @@ export function HouseholdRequestsView({
       'Proofs Attached',
       'Notes',
     ];
-    const rows = filteredRequests.map((r) => [
-      r.category,
-      r.item,
-      r.requestedBy,
-      r.quantity,
-      format === 'pdf' ? formatMoney(r.estimatedCost, currency) : r.estimatedCost,
-      r.priority,
-      r.status,
-      r.validatedBy ?? '',
-      r.approvedBy ?? '',
-      r.purchasedBy ?? '',
-      r.closedBy ?? '',
-      r.amendmentNote ?? '',
-      (r.proofs ?? []).length,
-      r.notes,
-    ]);
+    const rows = filteredRequests.map((r) => {
+      const { unitCost, totalAmount } = resolveRequestCosts(r);
+      return [
+        r.category,
+        r.item,
+        r.requestedBy,
+        r.quantity,
+        format === 'pdf' ? formatMoney(unitCost, currency) : unitCost,
+        format === 'pdf' ? formatMoney(totalAmount, currency) : totalAmount,
+        r.priority,
+        r.status,
+        r.validatedBy ?? '',
+        r.approvedBy ?? '',
+        r.purchasedBy ?? '',
+        r.closedBy ?? '',
+        r.amendmentNote ?? '',
+        (r.proofs ?? []).length,
+        r.notes,
+      ];
+    });
     exportTableData(format, {
       filenameBase: `home-hub-household-requests-${toLocalDateKey()}`,
       title: 'Household Requests Register',
@@ -913,7 +959,8 @@ export function HouseholdRequestsView({
                     <th className="px-4 py-3">Category</th>
                     <th className="px-4 py-3">Quantity</th>
                     <th className="px-4 py-3">Priority</th>
-                    <th className="px-4 py-3 text-right">Est. Cost</th>
+                    <th className="px-4 py-3 text-right">Unit Cost</th>
+                    <th className="px-4 py-3 text-right">Total Amount</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Proof of Purchase</th>
                     <th className="px-4 py-3">Workflow &amp; Close-Out</th>
@@ -923,6 +970,7 @@ export function HouseholdRequestsView({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredRequests.map((req) => {
                     const meta = STATUS_META[req.status];
+                    const { unitCost, totalAmount } = resolveRequestCosts(req);
                     const isRequestor =
                       (activeMember?.name ?? '').trim().toLowerCase() ===
                       req.requestedBy.trim().toLowerCase();
@@ -1005,8 +1053,11 @@ export function HouseholdRequestsView({
                               <span className="text-slate-500 dark:text-slate-400">🟢 Low</span>
                             )}
                           </td>
+                          <td className="px-4 py-3.5 text-right font-mono tabular-nums text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {formatMoney(unitCost, currency)}
+                          </td>
                           <td className="px-4 py-3.5 text-right font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                            {formatMoney(req.estimatedCost, currency)}
+                            {formatMoney(totalAmount, currency)}
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap">
                             <span
@@ -1254,7 +1305,7 @@ export function HouseholdRequestsView({
 
                         {isReturningThis && (
                           <tr className="bg-rose-50/60 dark:bg-rose-950/20">
-                            <td colSpan={bulkMode ? 11 : 10} className="px-5 py-3">
+                            <td colSpan={bulkMode ? 12 : 11} className="px-5 py-3">
                               <form
                                 onSubmit={(e) => handleSubmitReturn(e, req)}
                                 className="flex flex-col gap-2 sm:flex-row sm:items-center"
@@ -1268,7 +1319,7 @@ export function HouseholdRequestsView({
                                   required
                                   value={returnReason}
                                   onChange={(e) => setReturnReason(e.target.value)}
-                                  placeholder="Explain what needs to be amended (e.g. adjust quantity or clarify cost)..."
+                                  placeholder="Explain what needs to be amended (e.g. adjust quantity or clarify unit cost)..."
                                   className="flex-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-rose-600 focus:outline-none dark:border-rose-800 dark:bg-slate-950 dark:text-slate-100"
                                 />
                                 <div className="flex items-center gap-2 shrink-0">
@@ -1293,7 +1344,7 @@ export function HouseholdRequestsView({
 
                         {isAmendingThis && (
                           <tr className="bg-amber-50/60 dark:bg-amber-950/20">
-                            <td colSpan={bulkMode ? 11 : 10} className="px-5 py-3.5">
+                            <td colSpan={bulkMode ? 12 : 11} className="px-5 py-3.5">
                               <form
                                 onSubmit={(e) => handleSubmitAmend(e, req)}
                                 className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6 items-end"
@@ -1324,15 +1375,27 @@ export function HouseholdRequestsView({
                                 </div>
                                 <div>
                                   <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                                    Est. Cost ({currency})
+                                    Unit Cost ({currency})
                                   </label>
                                   <input
                                     type="number"
                                     min="0"
                                     step="any"
-                                    value={amendCost}
-                                    onChange={(e) => setAmendCost(e.target.value)}
+                                    value={amendUnitCost}
+                                    onChange={(e) => setAmendUnitCost(e.target.value)}
                                     className="mt-1 w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-mono tabular-nums text-slate-900 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                                    Total Amount ({amendQtyCount}×)
+                                  </label>
+                                  <input
+                                    type="text"
+                                    readOnly
+                                    aria-label="Calculated total amount"
+                                    value={formatMoney(amendCalculatedTotal, currency)}
+                                    className="mt-1 w-full rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-xs font-mono font-semibold tabular-nums text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                                   />
                                 </div>
                                 <div>
@@ -1386,6 +1449,17 @@ export function HouseholdRequestsView({
                     );
                   })}
                 </tbody>
+                <tfoot>
+                  <tr className="border-t border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
+                    <td colSpan={bulkMode ? 7 : 6} className="px-5 py-3 text-right">
+                      Total ({filteredRequests.length} request{filteredRequests.length === 1 ? '' : 's'})
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatMoney(filteredTotalAmount, currency)}
+                    </td>
+                    <td colSpan={4} />
+                  </tr>
+                </tfoot>
               </table>
             </div>
           )}
@@ -1463,7 +1537,7 @@ export function HouseholdRequestsView({
           aria-labelledby="add-request-modal-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 overflow-visible">
+          <div className="w-full max-w-3xl rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 overflow-visible">
             <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-6 py-4 rounded-t-2xl dark:border-slate-800 dark:bg-slate-800/60">
               <div className="flex items-center gap-3">
                 <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-900 text-white shrink-0 dark:bg-teal-700">
@@ -1656,7 +1730,7 @@ export function HouseholdRequestsView({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <label
                     htmlFor="modal-req-qty"
@@ -1676,21 +1750,40 @@ export function HouseholdRequestsView({
 
                 <div>
                   <label
-                    htmlFor="modal-req-cost"
+                    htmlFor="modal-req-unit-cost"
                     className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                   >
-                    Est. Cost ({currency})
+                    Unit Cost ({currency})
                   </label>
                   <input
-                    id="modal-req-cost"
+                    id="modal-req-unit-cost"
                     type="number"
                     min="0"
                     step="any"
-                    value={formCost}
-                    onChange={(e) => setFormCost(e.target.value)}
+                    value={formUnitCost}
+                    onChange={(e) => setFormUnitCost(e.target.value)}
                     placeholder="0"
                     className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 placeholder:text-slate-400 focus:border-teal-800 focus:outline-none focus:ring-1 focus:ring-teal-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
                   />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="modal-req-total-amount"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    Total Amount ({currency})
+                  </label>
+                  <input
+                    id="modal-req-total-amount"
+                    type="text"
+                    readOnly
+                    value={formatMoney(formCalculatedTotal, currency)}
+                    className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-mono font-bold tabular-nums text-teal-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800/80 dark:text-teal-300"
+                  />
+                  <p className="mt-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Auto: {formQtyCount} × {formatMoney(formUnitCostNum, currency)}
+                  </p>
                 </div>
 
                 <div>

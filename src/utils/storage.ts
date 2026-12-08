@@ -447,7 +447,14 @@ export function normalizeHubState(
       notifications: Array.isArray(parsed.notifications)
         ? parsed.notifications
         : defaults.notifications,
-      requests: parsed.requests,
+      requests: parsed.requests.map((req) => {
+        const { unitCost, totalAmount } = resolveRequestCosts(req);
+        return {
+          ...req,
+          unitCost,
+          estimatedCost: totalAmount,
+        };
+      }),
       customRequestItems:
         parsed.customRequestItems && typeof parsed.customRequestItems === 'object'
           ? parsed.customRequestItems
@@ -859,12 +866,57 @@ export function suggestBillCategory(
   return null;
 }
 
+export function parseRequestQuantityNumber(quantity: string): number {
+  const trimmed = (quantity ?? '').trim().replace(/,/g, '');
+  if (!trimmed) return 1;
+  const leadingMatch = trimmed.match(/^(\d+(?:\.\d+)?)/);
+  if (leadingMatch) {
+    const parsed = Number(leadingMatch[1]);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 1;
+  }
+  const anyMatch = trimmed.match(/(\d+(?:\.\d+)?)/);
+  if (anyMatch) {
+    const parsed = Number(anyMatch[1]);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 1;
+  }
+  return 1;
+}
+
+export function calculateRequestTotalAmount(quantity: string, unitCost: number): number {
+  const qtyCount = parseRequestQuantityNumber(quantity);
+  const safeUnit = Math.max(0, Number(unitCost) || 0);
+  return Math.round(qtyCount * safeUnit * 100) / 100;
+}
+
+export function resolveRequestCosts(
+  req: Pick<HouseholdRequest, 'quantity' | 'unitCost' | 'estimatedCost'>
+): { qtyCount: number; unitCost: number; totalAmount: number } {
+  const qtyCount = parseRequestQuantityNumber(req.quantity);
+  if (typeof req.unitCost === 'number' && Number.isFinite(req.unitCost)) {
+    const safeUnit = Math.max(0, req.unitCost);
+    return {
+      qtyCount,
+      unitCost: safeUnit,
+      totalAmount: Math.round(qtyCount * safeUnit * 100) / 100,
+    };
+  }
+  const totalAmount = Math.max(0, Number(req.estimatedCost) || 0);
+  const derivedUnit =
+    qtyCount > 0 ? Math.round((totalAmount / qtyCount) * 100) / 100 : totalAmount;
+  return {
+    qtyCount,
+    unitCost: derivedUnit,
+    totalAmount,
+  };
+}
+
 export function upsertApprovedRequestInShoppingList(
   request: HouseholdRequest,
   shoppingList: ShoppingItem[],
   approverName?: string
 ): ShoppingItem[] {
   const sourceLabel = `Approved by ${approverName ?? request.approvedBy ?? 'Dad'}`;
+  const { totalAmount } = resolveRequestCosts(request);
   const existingIdx = shoppingList.findIndex(
     (item) =>
       item.sourceRequestId === request.id ||
@@ -881,7 +933,7 @@ export function upsertApprovedRequestInShoppingList(
             name: request.item,
             category: request.category,
             quantity: request.quantity,
-            estimatedPrice: request.estimatedCost,
+            estimatedPrice: totalAmount,
             addedFrom: sourceLabel,
             sourceRequestId: request.id,
           }
@@ -894,7 +946,7 @@ export function upsertApprovedRequestInShoppingList(
     name: request.item,
     category: request.category,
     quantity: request.quantity,
-    estimatedPrice: request.estimatedCost,
+    estimatedPrice: totalAmount,
     checked: false,
     addedFrom: sourceLabel,
     sourceRequestId: request.id,
