@@ -1,12 +1,9 @@
 import {
   BarChart3,
-  BookOpen,
   BookOpenText,
-  Calculator,
   CalendarDays,
   CheckSquare,
   ClipboardList,
-  HardDriveDownload,
   Home,
   LogOut,
   Mail,
@@ -134,7 +131,7 @@ export function SidebarNav({
         },
         {
           id: 'settings',
-          label: 'Settings',
+          label: canSeeAdminTabs ? 'Settings & Backup' : 'Settings',
           icon: Settings,
           iconColorClass: 'text-teal-700',
         },
@@ -194,31 +191,13 @@ export function SidebarNav({
     ...(canSeeAdminTabs
       ? [
           {
-            title: '💳 Finances & Publishing',
+            title: '💳 Finances',
             items: [
               {
                 id: 'analytics' as ActiveTab,
-                label: 'Spending Analytics',
+                label: 'Finances & Budgets',
                 icon: BarChart3,
                 iconColorClass: 'text-fuchsia-600',
-              },
-              {
-                id: 'ledger' as ActiveTab,
-                label: 'Ledger Accounts',
-                icon: BookOpen,
-                iconColorClass: 'text-indigo-700',
-              },
-              {
-                id: 'calculator' as ActiveTab,
-                label: 'Calculator',
-                icon: Calculator,
-                iconColorClass: 'text-emerald-600',
-              },
-              {
-                id: 'backup' as ActiveTab,
-                label: 'Backup & Deploy',
-                icon: HardDriveDownload,
-                iconColorClass: 'text-slate-600',
               },
             ],
           },
@@ -324,22 +303,14 @@ export function SidebarNav({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleSelect('settings')}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-teal-800 hover:text-teal-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-teal-500 dark:hover:text-teal-300 transition-colors"
-              >
-                <Settings className="h-3 w-3" aria-hidden="true" />
-                <span>Settings</span>
-              </button>
+            <div className="flex items-center">
               <button
                 type="button"
                 onClick={() => {
                   onCloseMobile();
                   onLogout();
                 }}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-red-300 hover:bg-red-50 hover:text-red-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-red-800 dark:hover:bg-red-950/60 dark:hover:text-red-300 transition-colors"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-red-300 hover:bg-red-50 hover:text-red-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-red-800 dark:hover:bg-red-950/60 dark:hover:text-red-300 transition-colors"
               >
                 <LogOut className="h-3 w-3" aria-hidden="true" />
                 <span>Sign Out</span>

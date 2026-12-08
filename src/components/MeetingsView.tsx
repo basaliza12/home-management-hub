@@ -1,5 +1,6 @@
 import {
   Calendar,
+  Check,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -16,8 +17,9 @@ import {
   Upload,
   Users,
   Video,
+  X,
 } from 'lucide-react';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FamilyMember,
   HouseholdTask,
@@ -41,13 +43,16 @@ interface MeetingsViewProps {
   activeMember: FamilyMember;
   existingTasks?: HouseholdTask[];
   currency: string;
-  onAddMeeting: (meeting: Omit<MeetingEntry, 'id' | 'createdAt'>) => void;
+  onAddMeeting: (meeting: Omit<MeetingEntry, 'id' | 'createdAt'>) => MeetingEntry | void;
   onUpdateMeeting: (meeting: MeetingEntry) => void;
   onDeleteMeeting: (id: string) => void;
   onAddTasksFromMeeting?: (
     tasks: Array<Omit<HouseholdTask, 'id' | 'createdAt'>>
   ) => HouseholdTask[];
   onOpenTasksTab?: () => void;
+  onOpenCalendar?: (date?: string) => void;
+  selectedMeetingId?: string | null;
+  onSelectMeetingId?: (id: string) => void;
   onStartVideoCall?: (callee: FamilyMember, mode?: 'audio' | 'video') => void;
 }
 
@@ -76,15 +81,46 @@ export function MeetingsView({
   onDeleteMeeting,
   onAddTasksFromMeeting,
   onOpenTasksTab,
+  onOpenCalendar,
+  selectedMeetingId: propSelectedMeetingId,
+  onSelectMeetingId,
   onStartVideoCall,
 }: MeetingsViewProps) {
-  const [selectedMeetingId, setSelectedMeetingId] = useState<string>(meetings[0]?.id || '');
+  const [selectedMeetingId, setSelectedMeetingId] = useState<string>(
+    propSelectedMeetingId || meetings[0]?.id || ''
+  );
+
+  useEffect(() => {
+    if (propSelectedMeetingId && meetings.some((m) => m.id === propSelectedMeetingId)) {
+      setSelectedMeetingId(propSelectedMeetingId);
+    }
+  }, [propSelectedMeetingId, meetings]);
+
+  const handleSelectMeeting = useCallback(
+    (id: string) => {
+      setSelectedMeetingId(id);
+      onSelectMeetingId?.(id);
+    },
+    [onSelectMeetingId]
+  );
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
   const [isCallMenuOpen, setIsCallMenuOpen] = useState(false);
+  const callMenuRef = useRef<HTMLDivElement | null>(null);
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [taskSyncBanner, setTaskSyncBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isCallMenuOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (callMenuRef.current && !callMenuRef.current.contains(e.target as Node)) {
+        setIsCallMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [isCallMenuOpen]);
 
   // Reference Document States
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -118,9 +154,10 @@ export function MeetingsView({
       memberId: m.id,
       name: m.name,
       status: 'Present',
+      rsvpStatus: 'Pending',
     }));
 
-    onAddMeeting({
+    const created = onAddMeeting({
       title: newTitle.trim(),
       date: newDate,
       time: newTime,
@@ -134,9 +171,44 @@ export function MeetingsView({
       status: 'Scheduled',
     });
 
+    if (created && created.id) {
+      handleSelectMeeting(created.id);
+    }
+
     setNewTitle('');
     setNewAgenda('');
     setIsNewModalOpen(false);
+  };
+
+  const handleToggleRsvp = (meeting: MeetingEntry, nextRsvp: 'Confirmed' | 'Declined') => {
+    const nowIso = new Date().toISOString();
+    const exists = meeting.attendees.some((a) => a.memberId === activeMember.id);
+    const updatedAttendees: MeetingAttendee[] = exists
+      ? meeting.attendees.map((a) => {
+          if (a.memberId !== activeMember.id) return a;
+          return {
+            ...a,
+            rsvpStatus: nextRsvp,
+            rsvpAt: nowIso,
+            status: nextRsvp === 'Confirmed' ? 'Present' : 'Apology',
+          };
+        })
+      : [
+          ...meeting.attendees,
+          {
+            memberId: activeMember.id,
+            name: activeMember.name,
+            status: nextRsvp === 'Confirmed' ? 'Present' : 'Apology',
+            rsvpStatus: nextRsvp,
+            rsvpAt: nowIso,
+          },
+        ];
+
+    onUpdateMeeting({
+      ...meeting,
+      attendees: updatedAttendees,
+    });
+    handleSelectMeeting(meeting.id);
   };
 
   const handleSetAttendanceStatus = (
@@ -145,13 +217,17 @@ export function MeetingsView({
   ) => {
     if (!selectedMeeting) return;
     const exists = selectedMeeting.attendees.some((a) => a.memberId === memberId);
-    const updatedAttendees = exists
-      ? selectedMeeting.attendees.map((a) => {
+    const updatedAttendees: MeetingAttendee[] = exists
+      ? selectedMeeting.attendees.map((a): MeetingAttendee => {
           if (a.memberId !== memberId) return a;
           const nextStatus: MeetingAttendee['status'] =
             targetStatus ??
             (a.status === 'Present' ? 'Absent' : a.status === 'Absent' ? 'Apology' : 'Present');
-          return { ...a, status: nextStatus };
+          return {
+            ...a,
+            status: nextStatus,
+            rsvpStatus: a.rsvpStatus ?? (nextStatus === 'Present' ? 'Confirmed' : 'Pending'),
+          };
         })
       : [
           ...selectedMeeting.attendees,
@@ -159,6 +235,7 @@ export function MeetingsView({
             memberId,
             name: familyMembers.find((m) => m.id === memberId)?.name ?? 'Member',
             status: targetStatus ?? 'Present',
+            rsvpStatus: (targetStatus ?? 'Present') === 'Present' ? 'Confirmed' : 'Pending',
           },
         ];
 
@@ -480,14 +557,26 @@ export function MeetingsView({
               {meetings.map((meeting) => {
                 const isSelected = meeting.id === selectedMeeting?.id;
                 const presentCount = meeting.attendees.filter((a) => a.status === 'Present').length;
+                const rsvpConfirmedCount = meeting.attendees.filter(
+                  (a) => a.rsvpStatus === 'Confirmed'
+                ).length;
+                const myAttendee = meeting.attendees.find((a) => a.memberId === activeMember.id);
+                const myRsvp = myAttendee?.rsvpStatus || 'Pending';
                 const docCount = meeting.documents?.length || 0;
                 const actionCount = meeting.extractedActionItems?.length || 0;
                 return (
-                  <button
+                  <div
                     key={meeting.id}
-                    type="button"
-                    onClick={() => setSelectedMeetingId(meeting.id)}
-                    className={`w-full text-left rounded-xl border p-4 transition-colors ${
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => handleSelectMeeting(meeting.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectMeeting(meeting.id);
+                      }
+                    }}
+                    className={`w-full cursor-pointer text-left rounded-xl border p-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700 ${
                       isSelected
                         ? 'border-teal-700 bg-teal-50/80 dark:border-teal-500 dark:bg-teal-950/40'
                         : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
@@ -514,24 +603,79 @@ export function MeetingsView({
                       <span>{meeting.time}</span>
                     </div>
 
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-100 dark:border-slate-800/80 pt-2 text-[11px] text-slate-600 dark:text-slate-300 font-mono tabular-nums">
-                      <span>{presentCount}/{familyMembers.length} present</span>
-                      {docCount > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>{docCount} doc{docCount === 1 ? '' : 's'}</span>
-                        </>
-                      )}
-                      {actionCount > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-teal-700 dark:text-teal-400 font-semibold">
-                            {actionCount} task{actionCount === 1 ? '' : 's'}
-                          </span>
-                        </>
-                      )}
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800/80 pt-2.5">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                          {rsvpConfirmedCount}/{familyMembers.length} RSVP&apos;d
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{presentCount} present</span>
+                        {docCount > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{docCount} doc{docCount === 1 ? '' : 's'}</span>
+                          </>
+                        )}
+                        {actionCount > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-teal-700 dark:text-teal-400 font-semibold">
+                              {actionCount} task{actionCount === 1 ? '' : 's'}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <div
+                        className="flex items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {myRsvp === 'Confirmed' ? (
+                          <>
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              <span>RSVP Confirmed</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRsvp(meeting, 'Declined')}
+                              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
+                              title="Decline meeting RSVP"
+                            >
+                              Decline
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRsvp(meeting, 'Confirmed')}
+                              className="inline-flex items-center gap-1 rounded-lg bg-teal-900 dark:bg-teal-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-800 dark:hover:bg-teal-600 transition-colors"
+                              title="Confirm your attendance in advance"
+                            >
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              <span>RSVP</span>
+                            </button>
+                            {myRsvp === 'Declined' ? (
+                              <span className="rounded-lg bg-red-50 dark:bg-red-950/60 px-2 py-1 text-[11px] font-semibold text-red-700 dark:text-red-300">
+                                Declined
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleRsvp(meeting, 'Declined')}
+                                aria-label={`Decline ${meeting.title}`}
+                                title="Decline RSVP"
+                                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
+                              >
+                                <X className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -557,6 +701,18 @@ export function MeetingsView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {onOpenCalendar && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCalendar(selectedMeeting.date)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 px-3 py-2 text-xs font-semibold text-indigo-900 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors whitespace-nowrap shrink-0"
+                        title={`View ${selectedMeeting.date} in Family Calendar`}
+                      >
+                        <Calendar className="h-4 w-4 text-indigo-700 dark:text-indigo-300" aria-hidden="true" />
+                        <span>View on Calendar</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => setIsAttendanceModalOpen(true)}
@@ -569,7 +725,7 @@ export function MeetingsView({
                     </button>
 
                     {onStartVideoCall && familyMembers.some((m) => m.id !== activeMember.id) && (
-                      <div className="relative">
+                      <div ref={callMenuRef} className="relative">
                         <button
                           type="button"
                           onClick={() => setIsCallMenuOpen((v) => !v)}
@@ -635,7 +791,12 @@ export function MeetingsView({
 
                     <button
                       type="button"
-                      onClick={() => onDeleteMeeting(selectedMeeting.id)}
+                      onClick={() => {
+                        const deletingId = selectedMeeting.id;
+                        const nextId = meetings.find((m) => m.id !== deletingId)?.id || '';
+                        onDeleteMeeting(deletingId);
+                        handleSelectMeeting(nextId);
+                      }}
                       className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-2 text-red-600 dark:text-red-400 hover:bg-red-100"
                       title="Delete Meeting"
                       aria-label="Delete Meeting"
@@ -645,7 +806,7 @@ export function MeetingsView({
                   </div>
                 </div>
 
-                {/* Agenda & Attendance Roster */}
+                {/* Agenda & Attendance + RSVP Roster */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-4 space-y-1.5">
                     <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Meeting Agenda</p>
@@ -654,40 +815,125 @@ export function MeetingsView({
                     </p>
                   </div>
 
-                  <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-4 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">Attendance Roster</p>
-                      <button
-                        type="button"
-                        onClick={() => setIsAttendanceModalOpen(true)}
-                        className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline"
-                      >
-                        Mark Attendance →
-                      </button>
-                    </div>
-                    <div className="flex flex-wrap gap-2 text-xs">
-                      {familyMembers.map((m) => {
-                        const att = selectedMeeting.attendees.find((a) => a.memberId === m.id);
-                        const status = att?.status || 'Present';
-                        const isPresent = status === 'Present';
-                        return (
+                  {(() => {
+                    const confirmedCount = familyMembers.filter(
+                      (m) =>
+                        selectedMeeting.attendees.find((a) => a.memberId === m.id)?.rsvpStatus ===
+                        'Confirmed'
+                    ).length;
+                    const declinedCount = familyMembers.filter(
+                      (m) =>
+                        selectedMeeting.attendees.find((a) => a.memberId === m.id)?.rsvpStatus ===
+                        'Declined'
+                    ).length;
+                    const pendingCount = Math.max(
+                      0,
+                      familyMembers.length - confirmedCount - declinedCount
+                    );
+                    const myRsvpStatus =
+                      selectedMeeting.attendees.find((a) => a.memberId === activeMember.id)
+                        ?.rsvpStatus || 'Pending';
+
+                    return (
+                      <div className="rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                              RSVP &amp; Attendance Roster
+                            </p>
+                            <p className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 mt-0.5">
+                              {confirmedCount} Confirmed · {pendingCount} Pending · {declinedCount} Declined
+                            </p>
+                          </div>
                           <button
-                            key={m.id}
                             type="button"
                             onClick={() => setIsAttendanceModalOpen(true)}
-                            className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                              isPresent
-                                ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200'
-                                : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-400'
-                            }`}
-                            title={`${m.name}: ${status}`}
+                            className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline whitespace-nowrap"
                           >
-                            {m.name.split(' ')[0]} · {status}
+                            Mark Attendance →
                           </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2">
+                          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                            Your RSVP:{' '}
+                            <span
+                              className={
+                                myRsvpStatus === 'Confirmed'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : myRsvpStatus === 'Declined'
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }
+                            >
+                              {myRsvpStatus}
+                            </span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRsvp(selectedMeeting, 'Confirmed')}
+                              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                myRsvpStatus === 'Confirmed'
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-teal-900 dark:bg-teal-700 text-white hover:bg-teal-800'
+                              }`}
+                            >
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              <span>{myRsvpStatus === 'Confirmed' ? 'Confirmed' : 'Confirm RSVP'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRsvp(selectedMeeting, 'Declined')}
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                myRsvpStatus === 'Declined'
+                                  ? 'bg-red-600 text-white'
+                                  : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-red-50 hover:text-red-700'
+                              }`}
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2 text-xs">
+                          {familyMembers.map((m) => {
+                            const att = selectedMeeting.attendees.find((a) => a.memberId === m.id);
+                            const status = att?.status || 'Present';
+                            const rsvp = att?.rsvpStatus || 'Pending';
+                            const isConfirmed = rsvp === 'Confirmed';
+                            const isDeclined = rsvp === 'Declined';
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => setIsAttendanceModalOpen(true)}
+                                className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                                  isConfirmed
+                                    ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200'
+                                    : isDeclined
+                                    ? 'bg-red-100 text-red-900 dark:bg-red-950/60 dark:text-red-200'
+                                    : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                }`}
+                                title={`${m.name} · RSVP: ${rsvp} · Attendance: ${status}`}
+                              >
+                                <span>{m.name.split(' ')[0]}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-semibold">
+                                  {isConfirmed
+                                    ? 'RSVP ✓'
+                                    : isDeclined
+                                    ? 'Declined'
+                                    : 'Pending'}
+                                </span>
+                                <span className="opacity-75">({status})</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Reference Documents & Pre-Read Materials */}
@@ -1094,6 +1340,7 @@ export function MeetingsView({
               {familyMembers.map((member) => {
                 const att = selectedMeeting.attendees.find((a) => a.memberId === member.id);
                 const status = att?.status || 'Present';
+                const rsvpStatus = att?.rsvpStatus || 'Pending';
                 return (
                   <div
                     key={member.id}
@@ -1103,7 +1350,20 @@ export function MeetingsView({
                       <MemberAvatar member={member} size="sm" showOnlineStatus />
                       <div>
                         <p className="text-xs font-bold text-slate-900 dark:text-slate-100">{member.name}</p>
-                        <p className="text-[11px] text-slate-500">{member.role}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {member.role} ·{' '}
+                          <span
+                            className={
+                              rsvpStatus === 'Confirmed'
+                                ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                : rsvpStatus === 'Declined'
+                                ? 'font-semibold text-red-700 dark:text-red-400'
+                                : 'font-medium text-amber-700 dark:text-amber-400'
+                            }
+                          >
+                            RSVP: {rsvpStatus}
+                          </span>
+                        </p>
                       </div>
                     </div>
 
@@ -1254,6 +1514,10 @@ export function MeetingsView({
                   placeholder="List agenda items to be discussed..."
                   className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-800 focus:outline-none"
                 />
+              </div>
+
+              <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30 px-3.5 py-2.5 text-[11px] text-indigo-900 dark:text-indigo-200">
+                All {familyMembers.length} committee members will automatically see this meeting block on their Family Calendar schedules.
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">

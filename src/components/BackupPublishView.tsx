@@ -1,5 +1,5 @@
 import { Download, FlaskConical, HardDrive, Package, Rocket, RotateCcw, SlidersHorizontal, Upload } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPublishedProductionState, createSeedState } from '../data/householdCatalog';
 import { AccentTheme, CurrencyCode, HubState } from '../types/hub';
 import { ExportFormat, exportTableData } from '../utils/exportReport';
@@ -12,6 +12,7 @@ interface BackupPublishViewProps {
   state: HubState;
   isSysAdmin?: boolean;
   isTestEnvironment?: boolean;
+  embeddedInSettings?: boolean;
   onToggleTestEnvironment?: (enabled: boolean) => void;
   onUpdatePreferences: (
     currency: CurrencyCode,
@@ -25,6 +26,7 @@ export function BackupPublishView({
   state,
   isSysAdmin = false,
   isTestEnvironment = false,
+  embeddedInSettings = false,
   onToggleTestEnvironment,
   onUpdatePreferences,
   onImportState,
@@ -34,6 +36,16 @@ export function BackupPublishView({
   const [accentTheme, setAccentTheme] = useState<AccentTheme>(state.preferences.accentTheme);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setHouseholdName(state.preferences.householdName);
+    setCurrency(state.preferences.currency);
+    setAccentTheme(state.preferences.accentTheme);
+  }, [
+    state.preferences.householdName,
+    state.preferences.currency,
+    state.preferences.accentTheme,
+  ]);
 
   const handleSavePrefs = (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,6 +73,7 @@ export function BackupPublishView({
       ['Recorded Expenses', state.expenses.length, `Total ${formatMoney(totalExpenses, state.preferences.currency)}`],
       ['Household Tasks', state.tasks.length, `${state.tasks.filter((t) => t.status === 'Done').length} completed`],
       ['Calendar Events', state.events.length, `${state.events.length} scheduled family events & birthdays`],
+      ['Committee Meetings', (state.meetings ?? []).length, `${(state.meetings ?? []).filter((m) => m.status === 'Completed').length} completed · ${(state.meetings ?? []).length} total`],
       ['Meal Plans', state.meals.length, `${state.meals.filter((m) => m.validated).length} validated by Mum`],
       ['Shopping & Inventory', `${state.shoppingList.length} / ${state.inventory.length}`, `${state.inventory.filter((i) => i.quantity <= i.minThreshold).length} low stock items`],
     ];
@@ -112,20 +125,22 @@ export function BackupPublishView({
   };
 
   return (
-    <div className="space-y-8">
-      <div className="flex items-start gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-900 text-white shrink-0">
-          <HardDrive className="h-5 w-5" aria-hidden="true" />
+    <div className="space-y-6">
+      {!embeddedInSettings && (
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-900 text-white shrink-0">
+            <HardDrive className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Zero-Cost Static Persistence · Free Hosting Ready
+            </p>
+            <h1 className="font-display mt-0.5 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              💾 Backup, Settings &amp; Free Publishing
+            </h1>
+          </div>
         </div>
-        <div>
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Zero-Cost Static Persistence · Free Hosting Ready
-          </p>
-          <h1 className="font-display mt-0.5 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            💾 Backup, Settings &amp; Free Publishing
-          </h1>
-        </div>
-      </div>
+      )}
 
       {statusMessage && (
         <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/50 px-4 py-3 text-xs font-medium text-emerald-900 dark:text-emerald-200">
@@ -168,97 +183,99 @@ export function BackupPublishView({
         </section>
       )}
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* Workspace Preferences */}
-        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-700 text-white shrink-0">
-              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                🏡 Household Preferences
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Customize your residence label, display currency, and UI accent color theme.
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleSavePrefs} className="mt-5 space-y-4">
-            <div>
-              <label htmlFor="pref-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Household Name
-              </label>
-              <input
-                id="pref-name"
-                type="text"
-                value={householdName}
-                onChange={(e) => setHouseholdName(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="pref-currency" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Currency Format
-              </label>
-              <select
-                id="pref-currency"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
-              >
-                <option value="UGX">UGX (Ugandan Shillings)</option>
-                <option value="USD">USD (US Dollars)</option>
-              </select>
-            </div>
-
-            <div>
-              <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Color Theme Accent
-              </span>
-              <div className="mt-1.5 flex flex-wrap gap-2">
-                {ACCENT_THEME_OPTIONS.map((opt) => {
-                  const selected = accentTheme === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        setAccentTheme(opt.id);
-                        onUpdatePreferences(
-                          currency,
-                          householdName.trim() || 'Family Residence',
-                          opt.id
-                        );
-                      }}
-                      className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                        selected
-                          ? 'border-slate-900 dark:border-teal-500 bg-slate-900 dark:bg-teal-700 text-white'
-                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <span
-                        className="h-2.5 w-2.5 rounded-full"
-                        style={{ backgroundColor: opt.swatchHex }}
-                        aria-hidden="true"
-                      />
-                      <span>{opt.label}</span>
-                    </button>
-                  );
-                })}
+      <div className={`grid grid-cols-1 gap-6 ${embeddedInSettings ? '' : 'lg:grid-cols-2'}`}>
+        {/* Workspace Preferences (shown standalone; SettingsView already renders preferences) */}
+        {!embeddedInSettings && (
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+            <div className="flex items-center gap-3">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-700 text-white shrink-0">
+                <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  🏡 Household Preferences
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Customize your residence label, display currency, and UI accent color theme.
+                </p>
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="rounded-lg bg-teal-900 dark:bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:hover:bg-teal-600 transition-colors"
-            >
-              Save Preferences
-            </button>
-          </form>
-        </section>
+            <form onSubmit={handleSavePrefs} className="mt-5 space-y-4">
+              <div>
+                <label htmlFor="pref-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Household Name
+                </label>
+                <input
+                  id="pref-name"
+                  type="text"
+                  value={householdName}
+                  onChange={(e) => setHouseholdName(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="pref-currency" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Currency Format
+                </label>
+                <select
+                  id="pref-currency"
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
+                >
+                  <option value="UGX">UGX (Ugandan Shillings)</option>
+                  <option value="USD">USD (US Dollars)</option>
+                </select>
+              </div>
+
+              <div>
+                <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Color Theme Accent
+                </span>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  {ACCENT_THEME_OPTIONS.map((opt) => {
+                    const selected = accentTheme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setAccentTheme(opt.id);
+                          onUpdatePreferences(
+                            currency,
+                            householdName.trim() || 'Family Residence',
+                            opt.id
+                          );
+                        }}
+                        className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          selected
+                            ? 'border-slate-900 dark:border-teal-500 bg-slate-900 dark:bg-teal-700 text-white'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: opt.swatchHex }}
+                          aria-hidden="true"
+                        />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="rounded-lg bg-teal-900 dark:bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:hover:bg-teal-600 transition-colors"
+              >
+                Save Preferences
+              </button>
+            </form>
+          </section>
+        )}
 
         {/* JSON Backup & Restore */}
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">

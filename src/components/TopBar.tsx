@@ -81,13 +81,13 @@ const TAB_LABELS: Record<ActiveTab, string> = {
   meals: '🍽️ Household Meal Planner',
   tasks: '✅ Household Task Management',
   calendar: '📅 Family Calendar & Events',
-  meetings: '📅 Committee Meetings & AI Minutes',
-  ledger: '📒 Ledger Accounts',
-  analytics: '📊 Spending Analytics & Budgets',
-  calculator: '🧮 Household Calculator',
+  meetings: '🏛️ Committee Meetings & AI Minutes',
+  ledger: '💳 Finances & Budgets',
+  analytics: '💳 Finances & Budgets',
+  calculator: '💳 Finances & Budgets',
   inventory: '🛒 Household Shopping List & Inventory Stock',
-  settings: '⚙️ Settings',
-  backup: '💾 Backup & Deploy',
+  settings: '⚙️ Settings & Backup',
+  backup: '⚙️ Settings & Backup',
   admin: '🛡️ System Administrator Dashboard',
 };
 
@@ -231,6 +231,8 @@ export function TopBar({
             <span className="font-display font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[220px] sm:max-w-[360px]">
               {activeTab === 'family' && isSystemAdminMember(activeMember)
                 ? '🏢 Household Directory'
+                : activeTab === 'settings' && !activeMember?.isAdmin && !isSystemAdminMember(activeMember)
+                ? '⚙️ Settings'
                 : TAB_LABELS[activeTab]}
             </span>
           </div>

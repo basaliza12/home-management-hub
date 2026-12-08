@@ -19,7 +19,7 @@ import {
   Fingerprint,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { composeFullName, isDadMember, splitMemberNameParts } from '../data/householdCatalog';
+import { composeFullName, splitMemberNameParts } from '../data/householdCatalog';
 import {
   AccentTheme,
   ActiveTab,
@@ -28,6 +28,7 @@ import {
   DeviceSyncRecord,
   FamilyMember,
   HubPreferences,
+  HubState,
   MemberNotificationPrefs,
   NotificationCategory,
 } from '../types/hub';
@@ -42,6 +43,7 @@ import {
 } from '../utils/notifications';
 import { readFileAsMemberPhoto } from '../utils/storage';
 import { hasRegisteredPasskey, registerPasskeyCredential } from '../utils/webauthn';
+import { BackupPublishView } from './BackupPublishView';
 import { MemberAvatar } from './MemberAvatar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ACCENT_THEME_OPTIONS } from './SidebarNav';
@@ -83,6 +85,15 @@ interface SettingsViewProps {
   onSyncNow: () => void;
   onOpenTab: (tab: ActiveTab) => void;
   onLogout: () => void;
+  activeSection?: 'general' | 'budget-alerts' | 'backup';
+  onChangeSection?: (section: 'general' | 'budget-alerts' | 'backup') => void;
+  backupProps?: {
+    state: HubState;
+    isSysAdmin?: boolean;
+    isTestEnvironment?: boolean;
+    onToggleTestEnvironment?: (enabled: boolean) => void;
+    onImportState: (next: HubState) => void;
+  };
 }
 
 export function SettingsView({
@@ -106,10 +117,12 @@ export function SettingsView({
   onSyncNow,
   onOpenTab,
   onLogout,
+  activeSection,
+  onChangeSection,
+  backupProps,
 }: SettingsViewProps) {
-  const isDad = isDadMember(activeMember);
-
   const isSysAdmin = isSystemAdminMember(activeMember);
+  const canAccessBackup = Boolean(backupProps && (Boolean(activeMember?.isAdmin) || isSysAdmin));
 
   // Profile & Photo
   const initialNameParts = splitMemberNameParts(activeMember);
@@ -175,8 +188,19 @@ export function SettingsView({
   );
   const [prefsNotice, setPrefsNotice] = useState<string | null>(null);
 
-  // Budget Alerts Config state
-  const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'budget-alerts'>('general');
+  // Settings sub-section navigation state (controlled or local fallback)
+  const [localSubTab, setLocalSubTab] = useState<'general' | 'budget-alerts' | 'backup'>('general');
+  const rawSection = activeSection ?? localSubTab;
+  const settingsSubTab: 'general' | 'budget-alerts' | 'backup' =
+    rawSection === 'backup' && !canAccessBackup
+      ? 'general'
+      : rawSection === 'budget-alerts' && isSysAdmin
+      ? 'general'
+      : rawSection;
+  const setSettingsSubTab = (next: 'general' | 'budget-alerts' | 'backup') => {
+    setLocalSubTab(next);
+    onChangeSection?.(next);
+  };
   const [categoryThresholds, setCategoryThresholds] = useState<Record<string, number>>(() => {
     return preferences.categoryAlertThresholds ?? {
       Kitchen: 80,
@@ -358,10 +382,12 @@ export function SettingsView({
           </div>
           <div>
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Account Profile, Member Photo, Login PIN &amp; Household Preferences
+              {canAccessBackup
+                ? 'Account Profile, Preferences, Budget Alerts & JSON Backup / Publishing'
+                : 'Account Profile, Member Photo, Login PIN & Household Preferences'}
             </p>
             <h1 className="font-display mt-0.5 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              ⚙️ Settings
+              {canAccessBackup ? '⚙️ Settings & Backup' : '⚙️ Settings'}
             </h1>
           </div>
         </div>
@@ -376,10 +402,16 @@ export function SettingsView({
         </button>
       </div>
 
-      {!isSysAdmin && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+      {(!isSysAdmin || canAccessBackup) && (
+        <div
+          role="tablist"
+          aria-label="Settings sections"
+          className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={settingsSubTab === 'general'}
             onClick={() => setSettingsSubTab('general')}
             className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
               settingsSubTab === 'general'
@@ -389,17 +421,37 @@ export function SettingsView({
           >
             ⚙️ General Settings &amp; Profile
           </button>
-          <button
-            type="button"
-            onClick={() => setSettingsSubTab('budget-alerts')}
-            className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-              settingsSubTab === 'budget-alerts'
-                ? 'bg-teal-900 text-white shadow-sm'
-                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            🎯 Budget Alerts Configuration
-          </button>
+          {!isSysAdmin && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={settingsSubTab === 'budget-alerts'}
+              onClick={() => setSettingsSubTab('budget-alerts')}
+              className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+                settingsSubTab === 'budget-alerts'
+                  ? 'bg-teal-900 text-white shadow-sm'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              🎯 Budget Alerts Configuration
+            </button>
+          )}
+          {canAccessBackup && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={settingsSubTab === 'backup'}
+              onClick={() => setSettingsSubTab('backup')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+                settingsSubTab === 'backup'
+                  ? 'bg-teal-900 text-white shadow-sm'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Backup, Export &amp; Publishing</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -465,7 +517,19 @@ export function SettingsView({
         </section>
       )}
 
-      {(isSysAdmin || settingsSubTab === 'general') && (
+      {canAccessBackup && settingsSubTab === 'backup' && backupProps && (
+        <BackupPublishView
+          embeddedInSettings
+          state={backupProps.state}
+          isSysAdmin={backupProps.isSysAdmin}
+          isTestEnvironment={backupProps.isTestEnvironment}
+          onToggleTestEnvironment={backupProps.onToggleTestEnvironment}
+          onUpdatePreferences={onUpdatePreferences}
+          onImportState={backupProps.onImportState}
+        />
+      )}
+
+      {settingsSubTab === 'general' && (
         <>
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* 1. Profile & Member Photo */}
@@ -1100,27 +1164,14 @@ export function SettingsView({
             </div>
           </div>
 
-          <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-800">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="submit"
-                className="rounded-lg bg-teal-900 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition-colors"
-              >
-                Save Preferences
-              </button>
-              <PWAInstallButton />
-            </div>
-
-            {isDad && !isSysAdmin && (
-              <button
-                type="button"
-                onClick={() => onOpenTab('backup')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors"
-              >
-                <HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Open Backup &amp; JSON Export</span>
-              </button>
-            )}
+          <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-2.5 border-t border-slate-100 pt-4 dark:border-slate-800">
+            <button
+              type="submit"
+              className="rounded-lg bg-teal-900 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition-colors"
+            >
+              Save Preferences
+            </button>
+            <PWAInstallButton />
           </div>
         </form>
       </section>

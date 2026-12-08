@@ -3,17 +3,14 @@ import { Bell, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivateAccountView } from './components/ActivateAccountView';
 import { AdminDashboard } from './components/AdminDashboard';
-import { BackupPublishView } from './components/BackupPublishView';
 import { BillsUtilitiesView } from './components/BillsUtilitiesView';
-import { CalculatorView } from './components/CalculatorView';
 import { DailyReadingsView } from './components/DailyReadingsView';
 import { AppError, ErrorDisplay, normalizeAppError, NormalizeErrorOptions } from './components/ErrorDisplay';
 import { FamilyCalendarView } from './components/FamilyCalendarView';
 import { FamilyDirectoryView } from './components/FamilyDirectoryView';
 import { FamilySocialView } from './components/FamilySocialView';
-import { FinancesAnalyticsView } from './components/FinancesAnalyticsView';
+import { FinancesHubView, FinancesSubTab } from './components/FinancesHubView';
 import { HouseholdRequestsView } from './components/HouseholdRequestsView';
-import { LedgerAccountsView } from './components/LedgerAccountsView';
 import { LoginView } from './components/LoginView';
 import { MailboxView } from './components/MailboxView';
 import { MealPlannerView } from './components/MealPlannerView';
@@ -193,8 +190,39 @@ export default function App() {
   }, []);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [financesSubTab, setFinancesSubTab] = useState<FinancesSubTab>('analytics');
+  const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'budget-alerts' | 'backup'>('general');
   const [globalSearch, setGlobalSearch] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const handleSelectTab = useCallback((tab: ActiveTab) => {
+    if (tab === 'backup') {
+      setSettingsSubTab('backup');
+      setActiveTab('settings');
+      return;
+    }
+    if (tab === 'ledger') {
+      setFinancesSubTab('ledger');
+      setActiveTab('analytics');
+      return;
+    }
+    if (tab === 'calculator') {
+      setFinancesSubTab('calculator');
+      setActiveTab('analytics');
+      return;
+    }
+    if (tab === 'analytics') {
+      setFinancesSubTab('analytics');
+      setActiveTab('analytics');
+      return;
+    }
+    if (tab === 'settings') {
+      setSettingsSubTab('general');
+      setActiveTab('settings');
+      return;
+    }
+    setActiveTab(tab);
+  }, []);
   const [authenticatedMemberId, setAuthenticatedMemberId] = useState<string | null>(null);
   const authenticatedMemberIdRef = useRef<string | null>(authenticatedMemberId);
   authenticatedMemberIdRef.current = authenticatedMemberId;
@@ -1152,6 +1180,7 @@ export default function App() {
       .filter((b) => b.status !== 'Paid')
       .forEach((bill) => {
         const dueMs = new Date(`${bill.dueDate}T00:00:00`).getTime();
+        if (!Number.isFinite(dueMs)) return;
         const diffDays = Math.round((dueMs - todayMs) / (1000 * 60 * 60 * 24));
         if (bill.remindMe && diffDays >= 0 && diffDays <= 3) {
           return;
@@ -1186,6 +1215,20 @@ export default function App() {
           recipientMemberIds: 'all',
           actorName: 'Home Management Hub',
           dedupeKey: `daily-event-${ev.id}-${todayKey}`,
+        });
+      });
+
+    (state.meetings || [])
+      .filter((mt) => mt.date === todayKey && mt.status !== 'Completed')
+      .forEach((mt) => {
+        pendingReminders.push({
+          category: 'calendar',
+          title: `Today's Committee Meeting: ${mt.title}`,
+          message: `${mt.time}${mt.location ? ` · ${mt.location}` : ''} — Remember to confirm your RSVP.`,
+          targetTab: 'meetings',
+          recipientMemberIds: 'all',
+          actorName: 'Home Management Hub',
+          dedupeKey: `daily-meeting-${mt.id}-${todayKey}`,
         });
       });
 
@@ -3200,7 +3243,19 @@ export default function App() {
         e.category.toLowerCase().includes(gq) ||
         e.attendees.some((a) => a.toLowerCase().includes(gq))
     ).length;
-    if (eventCount > 0) items.push({ tab: 'calendar', label: '📅 Family Calendar', count: eventCount });
+    if (eventCount > 0) {
+      items.push({ tab: 'calendar', label: '📅 Family Calendar', count: eventCount });
+    }
+    const meetingCount = (state.meetings || []).filter(
+      (m) =>
+        m.title.toLowerCase().includes(gq) ||
+        m.location.toLowerCase().includes(gq) ||
+        m.agenda.toLowerCase().includes(gq) ||
+        m.attendees.some((a) => a.name.toLowerCase().includes(gq))
+    ).length;
+    if (meetingCount > 0) {
+      items.push({ tab: 'meetings', label: '🏛️ Committee Meetings', count: meetingCount });
+    }
 
     const shopInvCount =
       state.shoppingList.filter(
@@ -3260,13 +3315,16 @@ export default function App() {
             t.category.toLowerCase().includes(gq) ||
             (t.reference ?? '').toLowerCase().includes(gq)
         ).length;
-      if (ledgerCount > 0) items.push({ tab: 'ledger', label: '📒 Ledger Accounts', count: ledgerCount });
-
       const expCount = state.expenses.filter(
         (e) => e.description.toLowerCase().includes(gq) || e.category.toLowerCase().includes(gq)
       ).length;
-      if (expCount > 0) {
-        items.push({ tab: 'analytics', label: '📊 Spending Analytics', count: expCount });
+      const financeTotal = ledgerCount + expCount;
+      if (financeTotal > 0) {
+        items.push({
+          tab: ledgerCount > 0 && expCount === 0 ? 'ledger' : 'analytics',
+          label: '💳 Finances & Budgets',
+          count: financeTotal,
+        });
       }
     }
 
@@ -3281,6 +3339,7 @@ export default function App() {
     state.requests,
     state.tasks,
     state.events,
+    state.meetings,
     state.shoppingList,
     state.inventory,
     state.meals,
@@ -3890,6 +3949,8 @@ export default function App() {
     callee: FamilyMember;
     mode: 'audio' | 'video';
   } | null>(null);
+  const [focusedMeetingId, setFocusedMeetingId] = useState<string | null>(null);
+  const [focusedCalendarDate, setFocusedCalendarDate] = useState<string | null>(null);
 
   const handleStartInAppCall = useCallback(
     (callee: FamilyMember, mode: 'audio' | 'video' = 'video') => {
@@ -3898,17 +3959,48 @@ export default function App() {
     []
   );
 
-  const handleAddMeeting = useCallback((meetingData: Omit<MeetingEntry, 'id' | 'createdAt'>) => {
-    const newMeeting: MeetingEntry = {
-      ...meetingData,
-      id: `meet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      createdAt: new Date().toISOString(),
-    };
-    setState((prev) => ({
-      ...prev,
-      meetings: [newMeeting, ...(prev.meetings || [])],
-    }));
-  }, [setState]);
+  const handleAddMeeting = useCallback(
+    (meetingData: Omit<MeetingEntry, 'id' | 'createdAt'>): MeetingEntry => {
+      const committeeMembers = state.familyMembers.filter((m) => !isSystemAdminMember(m));
+      const existingAttendeeIds = new Set((meetingData.attendees || []).map((a) => a.memberId));
+      const mergedAttendees = [
+        ...(meetingData.attendees || []).map((a) => ({
+          ...a,
+          rsvpStatus: a.rsvpStatus ?? ('Pending' as const),
+        })),
+        ...committeeMembers
+          .filter((m) => !existingAttendeeIds.has(m.id))
+          .map((m) => ({
+            memberId: m.id,
+            name: m.name,
+            status: 'Present' as const,
+            rsvpStatus: 'Pending' as const,
+          })),
+      ];
+      const newMeeting: MeetingEntry = {
+        ...meetingData,
+        attendees: mergedAttendees,
+        id: `meet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date().toISOString(),
+      };
+      setState((prev) => ({
+        ...prev,
+        meetings: [newMeeting, ...(prev.meetings || [])],
+      }));
+      setFocusedMeetingId(newMeeting.id);
+      pushNotification({
+        category: 'calendar',
+        title: `Committee Meeting Scheduled: ${newMeeting.title}`,
+        message: `${newMeeting.date} at ${newMeeting.time} · ${newMeeting.location} (Added to all member schedules)`,
+        targetTab: 'meetings',
+        recipientMemberIds: 'all',
+        actorMemberId: activeMember?.id,
+        actorName: activeMember?.name ?? 'Committee Member',
+      });
+      return newMeeting;
+    },
+    [setState, state.familyMembers, pushNotification, activeMember?.id, activeMember?.name]
+  );
 
   const handleUpdateMeeting = useCallback((updated: MeetingEntry) => {
     setState((prev) => ({
@@ -5200,7 +5292,7 @@ export default function App() {
     <div className="min-h-screen flex bg-gradient-to-br from-slate-50 via-teal-50/25 to-indigo-50/25 text-slate-900 dark:from-slate-950 dark:via-slate-950 dark:to-slate-900 dark:text-slate-100 transition-colors">
       <SidebarNav
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         accentTheme={state.preferences.accentTheme}
@@ -5225,7 +5317,7 @@ export default function App() {
           colorMode={colorMode}
           onToggleColorMode={handleToggleColorMode}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onSelectTab={setActiveTab}
+          onSelectTab={handleSelectTab}
           onLogout={handleLogout}
           onMarkNotificationRead={handleMarkNotificationRead}
           onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
@@ -5265,8 +5357,8 @@ export default function App() {
               onTogglePrayedRequest={handleTogglePrayedRequest}
               onDeletePrayerRequest={handleDeletePrayerRequest}
               onToggleTaskDone={handleToggleTaskDone}
-              onOpenDailyReadings={() => setActiveTab('readings')}
-              onOpenTab={setActiveTab}
+              onOpenDailyReadings={() => handleSelectTab('readings')}
+              onOpenTab={handleSelectTab}
             />
           )}
 
@@ -5435,9 +5527,19 @@ export default function App() {
               events={state.events}
               bills={state.bills}
               members={visibleFamilyMembers}
+              meetings={state.meetings || []}
+              activeMember={activeMember}
+              focusedDate={focusedCalendarDate}
               globalSearch={globalSearch}
+              onClearFocusedDate={() => setFocusedCalendarDate(null)}
               onAddEvent={handleAddEvent}
               onDeleteEvent={handleDeleteEvent}
+              onAddMeeting={handleAddMeeting}
+              onDeleteMeeting={handleDeleteMeeting}
+              onOpenMeeting={(meetingId) => {
+                setFocusedMeetingId(meetingId);
+                setActiveTab('meetings');
+              }}
             />
           )}
 
@@ -5453,48 +5555,43 @@ export default function App() {
               onDeleteMeeting={handleDeleteMeeting}
               onAddTasksFromMeeting={handleAddTasksFromMeeting}
               onOpenTasksTab={() => setActiveTab('tasks')}
+              onOpenCalendar={(meetingDate) => {
+                if (meetingDate) setFocusedCalendarDate(meetingDate);
+                setActiveTab('calendar');
+              }}
+              selectedMeetingId={focusedMeetingId}
+              onSelectMeetingId={(id) => setFocusedMeetingId(id)}
               onStartVideoCall={handleStartInAppCall}
             />
           )}
 
-          {activeTab === 'ledger' && (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
-            <LedgerAccountsView
-              accounts={state.ledgerAccounts}
-              transactions={state.ledgerTransactions}
-              currency={state.preferences.currency}
-              globalSearch={globalSearch}
-              onAddAccount={handleAddAccount}
-              onUpdateAccount={handleUpdateAccount}
-              onDeleteAccount={handleDeleteAccount}
-              onAddTransaction={handleAddTransaction}
-              onDeleteTransaction={handleDeleteTransaction}
-            />
-          )}
-
-          {activeTab === 'analytics' && (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
-            <FinancesAnalyticsView
-              bills={state.bills}
-              expenses={state.expenses}
-              categoryBudgets={state.categoryBudgets}
-              categoryAlertThresholds={state.preferences.categoryAlertThresholds}
-              currency={state.preferences.currency}
-              colorMode={colorMode}
-              monthlySpendingCap={state.preferences.monthlySpendingCap}
-              householdName={state.preferences.householdName}
-              globalSearch={globalSearch}
-              onUpdateSpendingCap={handleUpdateSpendingCap}
-              onUpdateCategoryBudget={handleUpdateCategoryBudget}
-              onAddExpense={handleAddExpense}
-              onDeleteExpense={handleDeleteExpense}
-            />
-          )}
-
-          {activeTab === 'calculator' && (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
-            <CalculatorView
-              currency={state.preferences.currency}
-              monthlySpendingCap={state.preferences.monthlySpendingCap}
-            />
-          )}
+          {(activeTab === 'analytics' || activeTab === 'ledger' || activeTab === 'calculator') &&
+            (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
+              <FinancesHubView
+                activeSubTab={financesSubTab}
+                onChangeSubTab={setFinancesSubTab}
+                bills={state.bills}
+                expenses={state.expenses}
+                categoryBudgets={state.categoryBudgets}
+                categoryAlertThresholds={state.preferences.categoryAlertThresholds}
+                currency={state.preferences.currency}
+                colorMode={colorMode}
+                monthlySpendingCap={state.preferences.monthlySpendingCap}
+                householdName={state.preferences.householdName}
+                globalSearch={globalSearch}
+                onUpdateSpendingCap={handleUpdateSpendingCap}
+                onUpdateCategoryBudget={handleUpdateCategoryBudget}
+                onAddExpense={handleAddExpense}
+                onDeleteExpense={handleDeleteExpense}
+                accounts={state.ledgerAccounts}
+                transactions={state.ledgerTransactions}
+                onAddAccount={handleAddAccount}
+                onUpdateAccount={handleUpdateAccount}
+                onDeleteAccount={handleDeleteAccount}
+                onAddTransaction={handleAddTransaction}
+                onDeleteTransaction={handleDeleteTransaction}
+              />
+            )}
 
           {activeTab === 'inventory' && (
             <ShoppingInventoryView
@@ -5518,7 +5615,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'settings' && (
+          {(activeTab === 'settings' || activeTab === 'backup') && (
             <SettingsView
               activeMember={activeMember}
               members={visibleFamilyMembers}
@@ -5538,19 +5635,21 @@ export default function App() {
               currentDeviceId={deviceId}
               lastSyncedAt={lastSyncedAt ?? state.lastSyncedAt ?? null}
               onSyncNow={handleSyncNow}
-              onOpenTab={setActiveTab}
+              onOpenTab={handleSelectTab}
               onLogout={handleLogout}
-            />
-          )}
-
-          {activeTab === 'backup' && (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
-            <BackupPublishView
-              state={state}
-              isSysAdmin={isSysAdmin}
-              isTestEnvironment={isTestEnvironment}
-              onToggleTestEnvironment={isSysAdmin ? handleToggleTestEnvironment : undefined}
-              onUpdatePreferences={handleUpdatePreferences}
-              onImportState={handleImportState}
+              activeSection={activeTab === 'backup' ? 'backup' : settingsSubTab}
+              onChangeSection={setSettingsSubTab}
+              backupProps={
+                Boolean(activeMember?.isAdmin) || isSysAdmin
+                  ? {
+                      state,
+                      isSysAdmin,
+                      isTestEnvironment,
+                      onToggleTestEnvironment: isSysAdmin ? handleToggleTestEnvironment : undefined,
+                      onImportState: handleImportState,
+                    }
+                  : undefined
+              }
             />
           )}
 
@@ -5591,28 +5690,8 @@ export default function App() {
         </main>
 
         <footer className="border-t border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-4 text-xs text-slate-500 dark:text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+          <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 text-xs text-slate-500 dark:text-slate-400 sm:px-6 lg:px-8">
             <span>Home Management Hub · {state.preferences.householdName}</span>
-            <div className="flex flex-wrap items-center gap-4">
-              {activeMember?.isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('admin')}
-                  className="font-semibold text-rose-600 hover:text-rose-800 hover:underline dark:text-rose-400 dark:hover:text-rose-300"
-                >
-                  Admin Dashboard
-                </button>
-              )}
-              {(Boolean(activeMember?.isAdmin) || isSysAdmin) && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('backup')}
-                  className="font-medium text-slate-700 hover:text-slate-950 hover:underline dark:text-slate-300 dark:hover:text-white"
-                >
-                  Export JSON Backup &amp; Publishing
-                </button>
-              )}
-            </div>
           </div>
         </footer>
       </div>
@@ -5668,7 +5747,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     handleMarkNotificationRead(toast.id);
-                    if (toast.targetTab) setActiveTab(toast.targetTab);
+                    if (toast.targetTab) handleSelectTab(toast.targetTab);
                     dismissToastNotification(toast.id);
                   }}
                   className="min-w-0 flex-1 text-left"

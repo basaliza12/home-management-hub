@@ -308,7 +308,13 @@ export interface HouseholdTask {
   createdAt: string;
 }
 
-export type EventCategory = 'Family' | 'School' | 'Appointment' | 'Maintenance' | 'Celebration';
+export type EventCategory =
+  | 'Family'
+  | 'School'
+  | 'Appointment'
+  | 'Maintenance'
+  | 'Celebration'
+  | 'Committee Meeting';
 
 export interface FamilyEvent {
   id: string;
@@ -320,6 +326,7 @@ export interface FamilyEvent {
   attendees: string[];
   notes?: string;
   autoBirthdayMemberId?: string;
+  meetingId?: string;
 }
 
 export type AccountType = 'Mobile Money' | 'Bank Account' | 'Cash Wallet' | 'Savings';
@@ -543,6 +550,8 @@ export interface MeetingAttendee {
   memberId: string;
   name: string;
   status: 'Present' | 'Absent' | 'Apology';
+  rsvpStatus?: 'Confirmed' | 'Pending' | 'Declined';
+  rsvpAt?: string;
 }
 
 export interface MeetingDocument {
