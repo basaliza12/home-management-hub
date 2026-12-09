@@ -1,6 +1,19 @@
-import { BarChart2 } from 'lucide-react';
+import { Activity, BarChart2, TrendingDown, TrendingUp } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { BillEntry, CurrencyCode, ExpenseEntry } from '../types/hub';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { BillEntry, ColorMode, CurrencyCode, ExpenseEntry } from '../types/hub';
 import { formatMoney } from '../utils/storage';
 
 interface MonthlySpendChartProps {
@@ -8,6 +21,7 @@ interface MonthlySpendChartProps {
   expenses: ExpenseEntry[];
   currency: CurrencyCode;
   monthlySpendingCap: number;
+  colorMode?: ColorMode;
 }
 
 interface MonthDatum {
@@ -16,13 +30,28 @@ interface MonthDatum {
   fullLabel: string;
   billsPaid: number;
   billsPending: number;
+  billsTotal: number;
   expensesTotal: number;
   totalSpend: number;
+  momDelta: number | null;
+  momPct: number | null;
   isCurrentMonth: boolean;
 }
 
+type ChartMode = 'composed' | 'area';
+type TimeRange = 3 | 6 | 9 | 12;
+
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
+}
+
+function formatCompactAxis(value: number, currency: CurrencyCode): string {
+  if (value === 0) return '0';
+  const abs = Math.abs(value);
+  const prefix = currency === 'USD' ? '$' : '';
+  if (abs >= 1_000_000) return `${prefix}${(value / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${prefix}${Math.round(value / 1_000)}k`;
+  return `${prefix}${value}`;
 }
 
 export function MonthlySpendChart({
@@ -30,21 +59,32 @@ export function MonthlySpendChart({
   expenses,
   currency,
   monthlySpendingCap,
+  colorMode = 'light',
 }: MonthlySpendChartProps) {
-  const [monthsToShow, setMonthsToShow] = useState<6 | 9>(6);
-  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [monthsToShow, setMonthsToShow] = useState<TimeRange>(6);
+  const [chartMode, setChartMode] = useState<ChartMode>('composed');
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string | null>(null);
+  const [showBillsPaid, setShowBillsPaid] = useState(true);
+  const [showBillsPending, setShowBillsPending] = useState(true);
+  const [showExpenses, setShowExpenses] = useState(true);
+  const [showTrendLine, setShowTrendLine] = useState(true);
+  const [showCapLine, setShowCapLine] = useState(true);
 
+  const isDark = colorMode === 'dark';
   const now = new Date();
   const currentMonthKey = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
 
   const data: MonthDatum[] = useMemo(() => {
-    const months: MonthDatum[] = [];
+    const rawMonths: Omit<MonthDatum, 'momDelta' | 'momPct'>[] = [];
     for (let i = monthsToShow - 1; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const y = d.getFullYear();
       const m = d.getMonth();
       const monthKey = `${y}-${pad2(m + 1)}`;
-      const shortLabel = d.toLocaleDateString('en-US', { month: 'short' });
+      const shortLabel =
+        monthsToShow >= 9
+          ? d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' })
+          : d.toLocaleDateString('en-US', { month: 'short' });
       const fullLabel = d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 
       const monthBills = bills.filter((b) => b.dueDate.startsWith(monthKey));
@@ -53,130 +93,187 @@ export function MonthlySpendChart({
         (sum, b) => sum + Math.max(0, b.amountDue - b.amountPaid),
         0
       );
+      const billsTotal = billsPaid + billsPending;
 
       const monthExpenses = expenses.filter((e) => e.date.startsWith(monthKey));
       const expensesTotal = monthExpenses.reduce((sum, e) => sum + e.amount, 0);
+      const totalSpend = billsTotal + expensesTotal;
 
-      const totalSpend = billsPaid + billsPending + expensesTotal;
-
-      months.push({
+      rawMonths.push({
         monthKey,
         shortLabel,
         fullLabel,
         billsPaid,
         billsPending,
+        billsTotal,
         expensesTotal,
         totalSpend,
         isCurrentMonth: monthKey === currentMonthKey,
       });
     }
-    return months;
+
+    return rawMonths.map((item, idx) => {
+      if (idx === 0) {
+        return { ...item, momDelta: null, momPct: null };
+      }
+      const prev = rawMonths[idx - 1].totalSpend;
+      const momDelta = item.totalSpend - prev;
+      const momPct = prev > 0 ? Math.round((momDelta / prev) * 1000) / 10 : null;
+      return { ...item, momDelta, momPct };
+    });
   }, [bills, expenses, monthsToShow, currentMonthKey]);
 
-  const maxDataVal = useMemo(() => {
-    const peak = Math.max(
-      monthlySpendingCap > 0 ? monthlySpendingCap * 1.1 : 0,
-      ...data.map((d) => d.totalSpend),
-      1
-    );
-    return peak;
-  }, [data, monthlySpendingCap]);
-
   const activeDatum = useMemo(() => {
-    if (hoveredKey) {
-      return data.find((d) => d.monthKey === hoveredKey) ?? data[data.length - 1];
+    if (selectedMonthKey) {
+      return data.find((d) => d.monthKey === selectedMonthKey) ?? data[data.length - 1];
     }
     return data[data.length - 1];
-  }, [data, hoveredKey]);
+  }, [data, selectedMonthKey]);
 
-  // SVG coordinate system
-  const svgWidth = 680;
-  const svgHeight = 250;
-  const padLeft = 16;
-  const padRight = 16;
-  const padTop = 20;
-  const padBottom = 34;
-  const plotW = svgWidth - padLeft - padRight;
-  const plotH = svgHeight - padTop - padBottom;
+  const periodStats = useMemo(() => {
+    const sumTotal = data.reduce((s, d) => s + d.totalSpend, 0);
+    const avgTotal = data.length > 0 ? Math.round(sumTotal / data.length) : 0;
+    const peak = data.reduce(
+      (best, d) => (d.totalSpend > best.totalSpend ? d : best),
+      data[0]
+    );
+    const overCapMonths =
+      monthlySpendingCap > 0
+        ? data.filter((d) => d.totalSpend > monthlySpendingCap).length
+        : 0;
+    return { sumTotal, avgTotal, peak, overCapMonths };
+  }, [data, monthlySpendingCap]);
 
-  const slotW = plotW / data.length;
-  const barW = Math.min(44, slotW * 0.56);
+  const gridStroke = isDark ? '#334155' : '#e2e8f0';
+  const axisTickColor = isDark ? '#94a3b8' : '#475569';
+  const billsPaidFill = isDark ? '#14b8a6' : '#0f766e';
+  const billsPendingFill = isDark ? '#f59e0b' : '#fbbf24';
+  const expensesFill = isDark ? '#6366f1' : '#4f46e5';
+  const trendStroke = isDark ? '#f8fafc' : '#0f172a';
+  const capStroke = isDark ? '#f87171' : '#dc2626';
 
-  const yForValue = (val: number) => {
-    const ratio = Math.min(1, Math.max(0, val / maxDataVal));
-    return padTop + plotH - ratio * plotH;
+  const ensureAtLeastOneComposedSeries = (
+    nextPaid: boolean,
+    nextPending: boolean,
+    nextExp: boolean,
+    nextTrend: boolean
+  ) => nextPaid || nextPending || nextExp || nextTrend;
+
+  const handleChartClick = (state: {
+    activeTooltipIndex?: number | string | null;
+    activeLabel?: string | number;
+  }) => {
+    const idx =
+      typeof state?.activeTooltipIndex === 'number'
+        ? state.activeTooltipIndex
+        : typeof state?.activeTooltipIndex === 'string'
+        ? Number(state.activeTooltipIndex)
+        : -1;
+    const byIndex = idx >= 0 && idx < data.length ? data[idx] : undefined;
+    const byLabel =
+      state?.activeLabel !== undefined
+        ? data.find((d) => d.shortLabel === String(state.activeLabel))
+        : undefined;
+    const clicked = byIndex ?? byLabel;
+    if (clicked?.monthKey) {
+      setSelectedMonthKey(clicked.monthKey);
+    }
   };
-
-  const capY = monthlySpendingCap > 0 ? yForValue(monthlySpendingCap) : null;
-
-  const trendPoints = data
-    .map((d, idx) => {
-      const cx = padLeft + idx * slotW + slotW / 2;
-      const cy = yForValue(d.totalSpend);
-      return `${cx},${cy}`;
-    })
-    .join(' ');
 
   return (
     <section
-      aria-label="Monthly Spend Chart"
+      aria-label="Interactive Monthly Spending Trend Chart"
       className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6"
     >
       {/* Header & Controls */}
-      <div className="flex flex-col gap-3 border-b border-slate-100 dark:border-slate-800 pb-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-slate-100 dark:border-slate-800 pb-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-900 dark:bg-teal-700 text-white shrink-0">
-            <BarChart2 className="h-4 w-4" aria-hidden="true" />
+            {chartMode === 'composed' ? (
+              <BarChart2 className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Activity className="h-4 w-4" aria-hidden="true" />
+            )}
           </div>
           <div>
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Expenditure Trends · Bills &amp; Utilities + Household Expenses
+              {monthsToShow}-Month Spending Trend · Avg{' '}
+              <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
+                {formatMoney(periodStats.avgTotal, currency)}
+              </span>
+              /mo
+              {periodStats.peak && (
+                <>
+                  {' · Peak '}
+                  <span className="font-mono tabular-nums">
+                    {periodStats.peak.shortLabel} ({formatMoney(periodStats.peak.totalSpend, currency)})
+                  </span>
+                </>
+              )}
             </p>
             <h2 className="font-display mt-0.5 text-base font-semibold text-slate-900 dark:text-slate-100">
-              📈 Monthly Spend Chart
+              Monthly Spending Trend
             </h2>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-xs bg-teal-900 dark:bg-teal-500" aria-hidden="true" />
-              <span>Bills Paid</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-xs bg-amber-400" aria-hidden="true" />
-              <span>Bills Pending</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-xs bg-slate-400" aria-hidden="true" />
-              <span>Expenses</span>
-            </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Chart View Mode Switch */}
+          <div
+            role="group"
+            aria-label="Chart visualization mode"
+            className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5"
+          >
+            <button
+              type="button"
+              aria-pressed={chartMode === 'composed'}
+              onClick={() => setChartMode('composed')}
+              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                chartMode === 'composed'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Bars &amp; Trend
+            </button>
+            <button
+              type="button"
+              aria-pressed={chartMode === 'area'}
+              onClick={() => setChartMode('area')}
+              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                chartMode === 'area'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Area Trend
+            </button>
           </div>
 
-          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5">
-            <button
-              type="button"
-              onClick={() => setMonthsToShow(6)}
-              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-                monthsToShow === 6
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              6M
-            </button>
-            <button
-              type="button"
-              onClick={() => setMonthsToShow(9)}
-              className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
-                monthsToShow === 9
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-              }`}
-            >
-              9M
-            </button>
+          {/* Timeframe Selector */}
+          <div
+            role="group"
+            aria-label="Select number of months"
+            className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-0.5"
+          >
+            {([3, 6, 9, 12] as TimeRange[]).map((range) => (
+              <button
+                key={range}
+                type="button"
+                aria-pressed={monthsToShow === range}
+                onClick={() => {
+                  setMonthsToShow(range);
+                  setSelectedMonthKey(null);
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  monthsToShow === range
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {range}M
+              </button>
+            ))}
           </div>
         </div>
       </div>
@@ -185,215 +282,492 @@ export function MonthlySpendChart({
       {activeDatum && (
         <div className="mt-4 grid grid-cols-2 gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/60 p-3.5 sm:grid-cols-4">
           <div>
-            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {activeDatum.fullLabel} {activeDatum.isCurrentMonth ? '(Current)' : ''}
-            </p>
-            <p className="font-mono tabular-nums mt-0.5 text-sm font-bold text-slate-900 dark:text-slate-100">
-              {formatMoney(activeDatum.totalSpend, currency)}
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {activeDatum.fullLabel} {activeDatum.isCurrentMonth ? '· Current' : ''}
+              </p>
+              {selectedMonthKey && selectedMonthKey !== currentMonthKey && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonthKey(null)}
+                  className="text-[10px] font-semibold text-teal-800 dark:text-teal-300 hover:underline whitespace-nowrap"
+                >
+                  Latest
+                </button>
+              )}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
+              <p className="font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-slate-100">
+                {formatMoney(activeDatum.totalSpend, currency)}
+              </p>
+              {activeDatum.momPct !== null && (
+                <span
+                  className={`inline-flex items-center gap-0.5 font-mono tabular-nums text-[11px] font-semibold ${
+                    activeDatum.momPct > 0
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : activeDatum.momPct < 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {activeDatum.momPct > 0 ? (
+                    <TrendingUp className="h-3 w-3" aria-hidden="true" />
+                  ) : activeDatum.momPct < 0 ? (
+                    <TrendingDown className="h-3 w-3" aria-hidden="true" />
+                  ) : null}
+                  <span>
+                    {activeDatum.momPct > 0 ? '+' : ''}
+                    {activeDatum.momPct}% MoM
+                  </span>
+                </span>
+              )}
+            </div>
           </div>
+
           <div>
             <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Bills Paid</p>
-            <p className="font-mono tabular-nums mt-0.5 text-sm font-semibold text-teal-900 dark:text-teal-400">
+            <p className="font-mono tabular-nums mt-0.5 text-sm font-semibold text-teal-800 dark:text-teal-400">
               {formatMoney(activeDatum.billsPaid, currency)}
             </p>
           </div>
+
           <div>
             <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Bills Pending</p>
             <p className="font-mono tabular-nums mt-0.5 text-sm font-semibold text-amber-700 dark:text-amber-400">
               {formatMoney(activeDatum.billsPending, currency)}
             </p>
           </div>
+
           <div>
-            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Household Expenses</p>
-            <p className="font-mono tabular-nums mt-0.5 text-sm font-semibold text-slate-700 dark:text-slate-300">
+            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Household Expenses
+            </p>
+            <p className="font-mono tabular-nums mt-0.5 text-sm font-semibold text-indigo-700 dark:text-indigo-300">
               {formatMoney(activeDatum.expensesTotal, currency)}
             </p>
           </div>
         </div>
       )}
 
-      {/* Responsive SVG Bar & Trend Chart */}
-      <div className="mt-4 w-full overflow-x-auto">
-        <svg
-          viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-          className="w-full min-w-[460px] h-auto select-none"
-          role="img"
-          aria-label="Bar chart showing monthly bills and household expenses over time"
-        >
-          {/* Horizontal gridlines */}
-          {[0.25, 0.5, 0.75, 1].map((frac) => {
-            const y = padTop + plotH - frac * plotH;
-            return (
-              <line
-                key={frac}
-                x1={padLeft}
-                y1={y}
-                x2={svgWidth - padRight}
-                y2={y}
-                className="stroke-slate-200 dark:stroke-slate-700"
-                strokeWidth="1"
-              />
-            );
-          })}
-
-          {/* Baseline */}
-          <line
-            x1={padLeft}
-            y1={padTop + plotH}
-            x2={svgWidth - padRight}
-            y2={padTop + plotH}
-            className="stroke-slate-300 dark:stroke-slate-600"
-            strokeWidth="1"
-          />
-
-          {/* Stacked Bars */}
-          {data.map((d, idx) => {
-            const cx = padLeft + idx * slotW + slotW / 2;
-            const x = cx - barW / 2;
-
-            const paidH = (d.billsPaid / maxDataVal) * plotH;
-            const pendingH = (d.billsPending / maxDataVal) * plotH;
-            const expH = (d.expensesTotal / maxDataVal) * plotH;
-
-            const yPaid = padTop + plotH - paidH;
-            const yPending = yPaid - pendingH;
-            const yExp = yPending - expH;
-
-            const isFocused = activeDatum?.monthKey === d.monthKey;
-
-            return (
-              <g
-                key={d.monthKey}
-                onMouseEnter={() => setHoveredKey(d.monthKey)}
-                onClick={() => setHoveredKey(d.monthKey)}
-                className="cursor-pointer"
+      {/* Interactive Series Filter Bar */}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          {chartMode === 'composed' ? (
+            <>
+              <button
+                type="button"
+                aria-pressed={showBillsPaid}
+                onClick={() => {
+                  const next = !showBillsPaid;
+                  if (ensureAtLeastOneComposedSeries(next, showBillsPending, showExpenses, showTrendLine)) {
+                    setShowBillsPaid(next);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                  showBillsPaid
+                    ? 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                    : 'border-transparent bg-slate-100 dark:bg-slate-800/40 text-slate-400 dark:text-slate-500 line-through'
+                }`}
               >
-                {/* Invisible hit zone */}
-                <rect
-                  x={padLeft + idx * slotW}
-                  y={padTop}
-                  width={slotW}
-                  height={plotH + padBottom}
-                  fill="transparent"
-                />
+                <span className="h-2.5 w-2.5 rounded-xs shrink-0" style={{ backgroundColor: billsPaidFill }} aria-hidden="true" />
+                <span>Bills Paid</span>
+              </button>
 
-                {/* Active column highlight */}
-                {isFocused && (
-                  <rect
-                    x={x - 5}
-                    y={padTop}
-                    width={barW + 10}
-                    height={plotH}
-                    rx="6"
-                    className="fill-slate-100 dark:fill-slate-800/80"
-                  />
-                )}
-
-                {/* Bills Paid segment */}
-                {paidH > 0 && (
-                  <rect
-                    x={x}
-                    y={yPaid}
-                    width={barW}
-                    height={paidH}
-                    className="fill-teal-900 dark:fill-teal-500"
-                    rx={pendingH === 0 && expH === 0 ? 3 : 0}
-                  />
-                )}
-
-                {/* Bills Pending segment */}
-                {pendingH > 0 && (
-                  <rect
-                    x={x}
-                    y={yPending}
-                    width={barW}
-                    height={pendingH}
-                    fill="#fbbf24"
-                  />
-                )}
-
-                {/* Household Expenses segment */}
-                {expH > 0 && (
-                  <rect
-                    x={x}
-                    y={yExp}
-                    width={barW}
-                    height={expH}
-                    fill="#94a3b8"
-                    rx="3"
-                  />
-                )}
-
-                {/* X-axis month label */}
-                <text
-                  x={cx}
-                  y={padTop + plotH + 18}
-                  textAnchor="middle"
-                  className={`text-[11px] font-medium ${
-                    d.isCurrentMonth
-                      ? 'fill-teal-900 dark:fill-teal-400 font-bold'
-                      : 'fill-slate-500 dark:fill-slate-400'
-                  }`}
-                >
-                  {d.shortLabel}
-                </text>
-              </g>
-            );
-          })}
-
-          {/* Total Spend Trend Polyline */}
-          <polyline
-            fill="none"
-            className="stroke-slate-900 dark:stroke-slate-100"
-            strokeWidth="2"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            points={trendPoints}
-          />
-          {data.map((d, idx) => {
-            const cx = padLeft + idx * slotW + slotW / 2;
-            const cy = yForValue(d.totalSpend);
-            const isOverCap = monthlySpendingCap > 0 && d.totalSpend > monthlySpendingCap;
-            return (
-              <circle
-                key={`dot-${d.monthKey}`}
-                cx={cx}
-                cy={cy}
-                r={activeDatum?.monthKey === d.monthKey ? 4.5 : 3}
-                className={
-                  isOverCap
-                    ? 'fill-red-600 dark:fill-red-400 stroke-white dark:stroke-slate-900'
-                    : 'fill-slate-900 dark:fill-slate-100 stroke-white dark:stroke-slate-900'
-                }
-                strokeWidth="1.5"
-              />
-            );
-          })}
-
-          {/* Monthly Spending Cap Line */}
-          {capY !== null && capY >= padTop && capY <= padTop + plotH && (
-            <g>
-              <line
-                x1={padLeft}
-                y1={capY}
-                x2={svgWidth - padRight}
-                y2={capY}
-                className="stroke-red-600 dark:stroke-red-400"
-                strokeWidth="1.5"
-                strokeDasharray="5 4"
-              />
-              <text
-                x={svgWidth - padRight}
-                y={Math.max(padTop + 10, capY - 5)}
-                textAnchor="end"
-                className="fill-red-700 dark:fill-red-400 text-[10px] font-semibold"
+              <button
+                type="button"
+                aria-pressed={showBillsPending}
+                onClick={() => {
+                  const next = !showBillsPending;
+                  if (ensureAtLeastOneComposedSeries(showBillsPaid, next, showExpenses, showTrendLine)) {
+                    setShowBillsPending(next);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                  showBillsPending
+                    ? 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                    : 'border-transparent bg-slate-100 dark:bg-slate-800/40 text-slate-400 dark:text-slate-500 line-through'
+                }`}
               >
-                Cap: {formatMoney(monthlySpendingCap, currency)}
-              </text>
-            </g>
+                <span className="h-2.5 w-2.5 rounded-xs shrink-0" style={{ backgroundColor: billsPendingFill }} aria-hidden="true" />
+                <span>Bills Pending</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={showExpenses}
+                onClick={() => {
+                  const next = !showExpenses;
+                  if (ensureAtLeastOneComposedSeries(showBillsPaid, showBillsPending, next, showTrendLine)) {
+                    setShowExpenses(next);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                  showExpenses
+                    ? 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                    : 'border-transparent bg-slate-100 dark:bg-slate-800/40 text-slate-400 dark:text-slate-500 line-through'
+                }`}
+              >
+                <span className="h-2.5 w-2.5 rounded-xs shrink-0" style={{ backgroundColor: expensesFill }} aria-hidden="true" />
+                <span>Expenses</span>
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={showTrendLine}
+                onClick={() => {
+                  const next = !showTrendLine;
+                  if (ensureAtLeastOneComposedSeries(showBillsPaid, showBillsPending, showExpenses, next)) {
+                    setShowTrendLine(next);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                  showTrendLine
+                    ? 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                    : 'border-transparent bg-slate-100 dark:bg-slate-800/40 text-slate-400 dark:text-slate-500 line-through'
+                }`}
+              >
+                <span className="h-0.5 w-3 rounded-full shrink-0" style={{ backgroundColor: trendStroke }} aria-hidden="true" />
+                <span>Total Trend</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 font-medium text-slate-800 dark:text-slate-200">
+                <span className="h-2.5 w-2.5 rounded-xs shrink-0" style={{ backgroundColor: billsPaidFill }} aria-hidden="true" />
+                <span>Total Spend</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 font-medium text-slate-800 dark:text-slate-200">
+                <span className="h-2.5 w-2.5 rounded-xs shrink-0" style={{ backgroundColor: expensesFill }} aria-hidden="true" />
+                <span>Household Expenses</span>
+              </span>
+            </>
           )}
-        </svg>
+
+          {monthlySpendingCap > 0 && (
+            <button
+              type="button"
+              aria-pressed={showCapLine}
+              onClick={() => setShowCapLine((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                showCapLine
+                  ? 'border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/40 text-red-800 dark:text-red-300'
+                  : 'border-transparent bg-slate-100 dark:bg-slate-800/40 text-slate-400 dark:text-slate-500 line-through'
+              }`}
+            >
+              <span className="h-0.5 w-3 border-t-2 border-dashed shrink-0" style={{ borderColor: capStroke }} aria-hidden="true" />
+              <span>Cap ({formatCompactAxis(monthlySpendingCap, currency)})</span>
+            </button>
+          )}
+        </div>
+
+        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+          Hover or click a month to inspect details
+        </span>
+      </div>
+
+      {/* Recharts Interactive Chart */}
+      <div className="mt-4 h-[310px] w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          {chartMode === 'composed' ? (
+            <ComposedChart
+              data={data}
+              margin={{ top: 14, right: 16, left: 4, bottom: 8 }}
+              onClick={handleChartClick}
+            >
+              <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
+              <XAxis
+                dataKey="shortLabel"
+                tick={{ fill: axisTickColor, fontSize: 11, fontWeight: 500 }}
+                axisLine={{ stroke: gridStroke }}
+                tickLine={false}
+              />
+              <YAxis
+                tickFormatter={(val: number) => formatCompactAxis(val, currency)}
+                tick={{ fill: axisTickColor, fontSize: 11 }}
+                axisLine={false}
+                tickLine={false}
+                width={56}
+              />
+              <Tooltip
+                cursor={{
+                  fill: isDark ? 'rgba(51, 65, 85, 0.35)' : 'rgba(241, 245, 249, 0.85)',
+                }}
+                content={({ active, payload }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const row = payload[0]?.payload as MonthDatum | undefined;
+                  if (!row) return null;
+                  const capVariance =
+                    monthlySpendingCap > 0 ? monthlySpendingCap - row.totalSpend : null;
+
+                  return (
+                    <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-lg dark:border-slate-700 dark:bg-slate-900 min-w-[230px]">
+                      <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
+                        <p className="font-display text-xs font-bold text-slate-900 dark:text-slate-100">
+                          {row.fullLabel}
+                        </p>
+                        {row.momPct !== null && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono tabular-nums text-[10px] font-bold ${
+                              row.momPct > 0
+                                ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                                : row.momPct < 0
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            {row.momPct > 0 ? '+' : ''}
+                            {row.momPct}% MoM
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-2 space-y-1 text-xs">
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-slate-500 dark:text-slate-400">Bills Paid:</span>
+                          <span className="font-mono tabular-nums font-semibold text-teal-800 dark:text-teal-300">
+                            {formatMoney(row.billsPaid, currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-slate-500 dark:text-slate-400">Bills Pending:</span>
+                          <span className="font-mono tabular-nums font-semibold text-amber-700 dark:text-amber-300">
+                            {formatMoney(row.billsPending, currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-slate-500 dark:text-slate-400">Expenses:</span>
+                          <span className="font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300">
+                            {formatMoney(row.expensesTotal, currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-1.5 dark:border-slate-800">
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            Total Spend:
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">
+                            {formatMoney(row.totalSpend, currency)}
+                          </span>
+                        </div>
+                        {capVariance !== null && (
+                          <div className="flex items-center justify-between gap-4 text-[11px]">
+                            <span className="text-slate-500 dark:text-slate-400">
+                              {capVariance < 0 ? 'Over Cap:' : 'Under Cap:'}
+                            </span>
+                            <span
+                              className={`font-mono tabular-nums font-semibold ${
+                                capVariance < 0
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {formatMoney(Math.abs(capVariance), currency)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+              {showCapLine && monthlySpendingCap > 0 && (
+                <ReferenceLine
+                  y={monthlySpendingCap}
+                  stroke={capStroke}
+                  strokeDasharray="5 4"
+                  strokeWidth={1.5}
+                  label={{
+                    value: `Cap: ${formatCompactAxis(monthlySpendingCap, currency)}`,
+                    position: 'insideTopRight',
+                    fill: capStroke,
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
+              {showBillsPaid && (
+                <Bar
+                  dataKey="billsPaid"
+                  stackId="spend"
+                  name="Bills Paid"
+                  fill={billsPaidFill}
+                  maxBarSize={38}
+                  radius={
+                    !showBillsPending && !showExpenses ? [4, 4, 0, 0] : [0, 0, 0, 0]
+                  }
+                />
+              )}
+              {showBillsPending && (
+                <Bar
+                  dataKey="billsPending"
+                  stackId="spend"
+                  name="Bills Pending"
+                  fill={billsPendingFill}
+                  maxBarSize={38}
+                  radius={!showExpenses ? [4, 4, 0, 0] : [0, 0, 0, 0]}
+                />
+              )}
+              {showExpenses && (
+                <Bar
+                  dataKey="expensesTotal"
+                  stackId="spend"
+                  name="Household Expenses"
+                  fill={expensesFill}
+                  maxBarSize={38}
+                  radius={[4, 4, 0, 0]}
+                />
+              )}
+              {showTrendLine && (
+                <Line
+                  type="monotone"
+                  dataKey="totalSpend"
+                  name="Total Spend"
+                  stroke={trendStroke}
+                  strokeWidth={2.2}
+                  dot={{ r: 3.5, fill: trendStroke, strokeWidth: 1.5, stroke: isDark ? '#0f172a' : '#ffffff' }}
+                  activeDot={{ r: 5.5, fill: billsPaidFill, stroke: trendStroke, strokeWidth: 2 }}
+                />
+              )}
+            </ComposedChart>
+          ) : (
+            <AreaChart
+              data={data}
+              margin={{ top: 14, right: 16, left: 4, bottom: 8 }}
+              onClick={handleChartClick}
+            >
+              <defs>
+                <linearGradient id="totalSpendFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={billsPaidFill} stopOpacity={0.35} />
+                  <stop offset="95%" stopColor={billsPaidFill} stopOpacity={0.02} />
+                </linearGradient>
+                <linearGradient id="expensesAreaFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={expensesFill} stopOpacity={0.3} />
+                  <stop offset="95%" stopColor={expensesFill} stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
+              <XAxis
+                dataKey="shortLabel"
+                tick={{ fill: axisTickColor, fontSize: 11, fontWeight: 500 }}
+                axisLine={{ stroke: gridStroke }}
+                tickLine={false}
+              />
+              <YAxis
+                tickFormatter={(val: number) => formatCompactAxis(val, currency)}
+                tick={{ fill: axisTickColor, fontSize: 11 }}
+                axisLine={false}
+                tickLine={false}
+                width={56}
+              />
+              <Tooltip
+                cursor={{
+                  stroke: axisTickColor,
+                  strokeDasharray: '3 3',
+                }}
+                content={({ active, payload }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const row = payload[0]?.payload as MonthDatum | undefined;
+                  if (!row) return null;
+                  const capVariance =
+                    monthlySpendingCap > 0 ? monthlySpendingCap - row.totalSpend : null;
+
+                  return (
+                    <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-lg dark:border-slate-700 dark:bg-slate-900 min-w-[230px]">
+                      <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
+                        <p className="font-display text-xs font-bold text-slate-900 dark:text-slate-100">
+                          {row.fullLabel}
+                        </p>
+                        {row.momPct !== null && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono tabular-nums text-[10px] font-bold ${
+                              row.momPct > 0
+                                ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                                : row.momPct < 0
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            {row.momPct > 0 ? '+' : ''}
+                            {row.momPct}% MoM
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-2 space-y-1 text-xs">
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-slate-500 dark:text-slate-400">Total Spend:</span>
+                          <span className="font-mono tabular-nums font-bold text-teal-800 dark:text-teal-300">
+                            {formatMoney(row.totalSpend, currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-slate-500 dark:text-slate-400">Bills &amp; Utilities:</span>
+                          <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
+                            {formatMoney(row.billsTotal, currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-slate-500 dark:text-slate-400">Expenses:</span>
+                          <span className="font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300">
+                            {formatMoney(row.expensesTotal, currency)}
+                          </span>
+                        </div>
+                        {capVariance !== null && (
+                          <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-1.5 text-[11px] dark:border-slate-800">
+                            <span className="text-slate-500 dark:text-slate-400">
+                              {capVariance < 0 ? 'Over Cap:' : 'Under Cap:'}
+                            </span>
+                            <span
+                              className={`font-mono tabular-nums font-semibold ${
+                                capVariance < 0
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {formatMoney(Math.abs(capVariance), currency)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+              {showCapLine && monthlySpendingCap > 0 && (
+                <ReferenceLine
+                  y={monthlySpendingCap}
+                  stroke={capStroke}
+                  strokeDasharray="5 4"
+                  strokeWidth={1.5}
+                  label={{
+                    value: `Cap: ${formatCompactAxis(monthlySpendingCap, currency)}`,
+                    position: 'insideTopRight',
+                    fill: capStroke,
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                />
+              )}
+              <Area
+                type="monotone"
+                dataKey="totalSpend"
+                name="Total Spend"
+                stroke={billsPaidFill}
+                strokeWidth={2.5}
+                fillOpacity={1}
+                fill="url(#totalSpendFill)"
+                activeDot={{ r: 5 }}
+              />
+              <Area
+                type="monotone"
+                dataKey="expensesTotal"
+                name="Household Expenses"
+                stroke={expensesFill}
+                strokeWidth={2}
+                fillOpacity={1}
+                fill="url(#expensesAreaFill)"
+                activeDot={{ r: 4 }}
+              />
+            </AreaChart>
+          )}
+        </ResponsiveContainer>
       </div>
     </section>
   );

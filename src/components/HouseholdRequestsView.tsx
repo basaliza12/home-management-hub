@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   Clock,
+  Download,
   Eye,
   Lock,
   Paperclip,
@@ -208,9 +209,22 @@ export function HouseholdRequestsView({
         setItemDropdownOpen(false);
       }
     };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isAddModalOpen) {
+        if (itemDropdownOpen) {
+          setItemDropdownOpen(false);
+        } else {
+          setIsAddModalOpen(false);
+        }
+      }
+    };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, []);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [isAddModalOpen, itemDropdownOpen]);
 
   const canValidate = Boolean(activeMember?.rights?.canValidateRequests);
   const canApprove = Boolean(activeMember?.rights?.canApproveRequests);
@@ -564,7 +578,14 @@ export function HouseholdRequestsView({
     [filteredRequests]
   );
 
+  const hasActiveFilters =
+    selectedCategory !== 'All' ||
+    statusFilter !== 'All' ||
+    Boolean(searchQuery.trim()) ||
+    Boolean(globalSearch.trim());
+
   const handleExportRequests = (format: ExportFormat) => {
+    if (filteredRequests.length === 0) return;
     const headers = [
       'Category',
       'Item',
@@ -572,6 +593,7 @@ export function HouseholdRequestsView({
       'Quantity',
       'Unit Cost',
       'Total Amount',
+      'Currency',
       'Priority',
       'Status',
       'Validated By',
@@ -591,6 +613,7 @@ export function HouseholdRequestsView({
         r.quantity,
         format === 'pdf' ? formatMoney(unitCost, currency) : unitCost,
         format === 'pdf' ? formatMoney(totalAmount, currency) : totalAmount,
+        currency,
         r.priority,
         r.status,
         r.validatedBy ?? '',
@@ -602,14 +625,27 @@ export function HouseholdRequestsView({
         r.notes,
       ];
     });
+    const filterSummaryParts: string[] = [];
+    if (selectedCategory !== 'All') filterSummaryParts.push(`Category: ${selectedCategory}`);
+    if (statusFilter !== 'All') filterSummaryParts.push(`Status: ${statusFilter}`);
+    if (searchQuery.trim()) filterSummaryParts.push(`Search: "${searchQuery.trim()}"`);
+
     exportTableData(format, {
-      filenameBase: `home-hub-household-requests-${toLocalDateKey()}`,
+      filenameBase: hasActiveFilters
+        ? `home-hub-requests-filtered-${toLocalDateKey()}`
+        : `home-hub-household-requests-${toLocalDateKey()}`,
       title: 'Household Requests Register',
-      subtitle: `${filteredRequests.length} request${filteredRequests.length === 1 ? '' : 's'} · Currency: ${currency}`,
+      subtitle: `${filteredRequests.length} ${hasActiveFilters ? 'filtered ' : ''}request${filteredRequests.length === 1 ? '' : 's'}${
+        filterSummaryParts.length > 0 ? ` (${filterSummaryParts.join(' · ')})` : ''
+      } · Currency: ${currency}`,
       headers,
       rows,
       orientation: 'landscape',
     });
+    setFormFeedback(
+      `Exported ${filteredRequests.length} ${hasActiveFilters ? 'filtered ' : ''}request${filteredRequests.length === 1 ? '' : 's'} to ${format.toUpperCase()}.`
+    );
+    setTimeout(() => setFormFeedback(null), 3000);
   };
 
   return (
@@ -665,7 +701,11 @@ export function HouseholdRequestsView({
             </button>
           </div>
 
-          <ExportFormatButton label="Export" onExport={handleExportRequests} />
+          <ExportFormatButton
+            label={hasActiveFilters ? 'Export Filtered' : 'Export'}
+            disabled={filteredRequests.length === 0}
+            onExport={handleExportRequests}
+          />
         </div>
       </div>
 
@@ -837,6 +877,21 @@ export function HouseholdRequestsView({
               className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500"
             />
           </div>
+
+          {subView === 'requests' && (
+            <button
+              type="button"
+              disabled={filteredRequests.length === 0}
+              onClick={() => handleExportRequests('csv')}
+              title={`Export ${filteredRequests.length} filtered household request${filteredRequests.length === 1 ? '' : 's'} to CSV`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50/80 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-45 disabled:cursor-not-allowed dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-200 dark:hover:bg-teal-900/60 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="tabular-nums">
+                Export CSV ({filteredRequests.length})
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1535,7 +1590,10 @@ export function HouseholdRequestsView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-request-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsAddModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs animate-fadeIn"
         >
           <div className="w-full max-w-3xl rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 overflow-visible">
             <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-6 py-4 rounded-t-2xl dark:border-slate-800 dark:bg-slate-800/60">

@@ -262,12 +262,13 @@ export function FinancesAnalyticsView({
         monthlySpendingCap={monthlySpendingCap}
       />
 
-      {/* Monthly Spend Chart Component */}
+      {/* Monthly Spend Trend Chart Component (Recharts) */}
       <MonthlySpendChart
         bills={bills}
         expenses={expenses}
         currency={currency}
         monthlySpendingCap={monthlySpendingCap}
+        colorMode={colorMode}
       />
 
       {/* D3 6-Month Category Spending Trend Chart */}

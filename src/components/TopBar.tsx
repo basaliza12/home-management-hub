@@ -175,8 +175,20 @@ export function TopBar({
         setSearchOpen(false);
       }
     };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setOfflineInfoOpen(false);
+      setSyncPopoverOpen(false);
+      setCallMenuOpen(false);
+      setNotifOpen(false);
+      setSearchOpen(false);
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleEscape);
+    };
   }, []);
 
   useEffect(() => {
@@ -263,11 +275,11 @@ export function TopBar({
                       searchInputRef.current?.blur();
                     }
                   }}
-                  placeholder="Search workspace (/)"
+                  placeholder="Search workspace"
                   aria-label="Global workspace search"
-                  className="w-36 sm:w-48 lg:w-56 rounded-lg border border-slate-200 bg-slate-50/80 pl-8 pr-7 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-800 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900"
+                  className="w-36 sm:w-48 lg:w-56 rounded-lg border border-slate-200 bg-slate-50/80 pl-8 pr-8 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-800 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500 dark:focus:bg-slate-900 transition-colors"
                 />
-                {globalSearch.trim() && (
+                {globalSearch.trim() ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -279,6 +291,13 @@ export function TopBar({
                   >
                     <X className="h-3 w-3" aria-hidden="true" />
                   </button>
+                ) : (
+                  <kbd
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-2 hidden sm:inline-flex items-center rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500"
+                  >
+                    /
+                  </kbd>
                 )}
               </div>
 
@@ -619,7 +638,7 @@ export function TopBar({
                 >
                   <Bell className="h-4 w-4" aria-hidden="true" />
                   {unreadNotifications.length > 0 && (
-                    <span className="absolute -right-1.5 -top-1.5 inline-flex min-w-[18px] items-center justify-center rounded-full bg-teal-900 px-1 py-0.2 text-[10px] font-mono tabular-nums font-bold text-white dark:bg-teal-600">
+                    <span className="absolute -right-1.5 -top-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-teal-900 px-1 text-[10px] leading-none font-mono tabular-nums font-bold text-white shadow-xs dark:bg-teal-600">
                       {unreadNotifications.length > 99 ? '99+' : unreadNotifications.length}
                     </span>
                   )}

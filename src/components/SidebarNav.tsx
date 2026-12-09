@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   BarChart3,
   BookOpenText,
@@ -205,6 +206,17 @@ export function SidebarNav({
       : []),
   ];
 
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen, onCloseMobile]);
+
   const handleSelect = (tab: ActiveTab) => {
     onSelectTab(tab);
     onCloseMobile();
@@ -247,6 +259,7 @@ export function SidebarNav({
                   <button
                     key={item.id}
                     type="button"
+                    aria-current={isActive ? 'page' : undefined}
                     onClick={() => handleSelect(item.id)}
                     className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors whitespace-nowrap ${
                       isActive
@@ -404,18 +417,25 @@ export function SidebarNav({
 
   return (
     <>
-      {/* Desktop Fixed Sidebar */}
-      <aside className="hidden lg:block lg:w-64 lg:shrink-0">{navContent}</aside>
+      {/* Desktop Sticky Full-Height Sidebar */}
+      <aside className="hidden lg:block lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:shrink-0">
+        {navContent}
+      </aside>
 
       {/* Mobile Slide-Over Sidebar */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Workspace navigation menu"
+          className="fixed inset-0 z-50 flex lg:hidden animate-fadeIn"
+        >
           <div
-            className="fixed inset-0 bg-slate-900/40"
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <div className="relative z-10 w-68 max-w-[85vw] h-full">{navContent}</div>
+          <div className="relative z-10 w-68 max-w-[85vw] h-full shadow-2xl">{navContent}</div>
         </div>
       )}
     </>

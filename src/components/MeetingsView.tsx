@@ -110,6 +110,7 @@ export function MeetingsView({
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [taskSyncBanner, setTaskSyncBanner] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
   useEffect(() => {
     if (!isCallMenuOpen) return;
@@ -121,6 +122,18 @@ export function MeetingsView({
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [isCallMenuOpen]);
+
+  useEffect(() => {
+    if (!isAttendanceModalOpen && !isNewModalOpen && !isCallMenuOpen) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (isAttendanceModalOpen) setIsAttendanceModalOpen(false);
+      if (isNewModalOpen) setIsNewModalOpen(false);
+      if (isCallMenuOpen) setIsCallMenuOpen(false);
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [isAttendanceModalOpen, isNewModalOpen, isCallMenuOpen]);
 
   // Reference Document States
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1235,13 +1248,20 @@ export function MeetingsView({
                           onClick={async () => {
                             try {
                               await navigator.clipboard.writeText(selectedMeeting.aiSummary || '');
+                              setCopiedSummary(true);
+                              window.setTimeout(() => setCopiedSummary(false), 2000);
                             } catch {
                               // Clipboard error
                             }
                           }}
-                          className="text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900"
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-colors ${
+                            copiedSummary
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                          }`}
                         >
-                          Copy Summary
+                          {copiedSummary && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+                          <span>{copiedSummary ? 'Copied' : 'Copy Summary'}</span>
                         </button>
                       </div>
                       <div className="text-xs text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed pt-1">
@@ -1315,7 +1335,10 @@ export function MeetingsView({
           role="dialog"
           aria-modal="true"
           aria-label="Mark Meeting Attendance"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsAttendanceModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fadeIn"
         >
           <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-5">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
@@ -1330,9 +1353,10 @@ export function MeetingsView({
               <button
                 type="button"
                 onClick={() => setIsAttendanceModalOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="Close attendance modal"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
@@ -1344,7 +1368,7 @@ export function MeetingsView({
                 return (
                   <div
                     key={member.id}
-                    className="flex items-center justify-between rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3"
+                    className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3"
                   >
                     <div className="flex items-center gap-3">
                       <MemberAvatar member={member} size="sm" showOnlineStatus />
@@ -1440,7 +1464,10 @@ export function MeetingsView({
           role="dialog"
           aria-modal="true"
           aria-label="Schedule Committee Meeting"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsNewModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fadeIn"
         >
           <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
@@ -1450,9 +1477,10 @@ export function MeetingsView({
               <button
                 type="button"
                 onClick={() => setIsNewModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label="Close schedule meeting modal"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 

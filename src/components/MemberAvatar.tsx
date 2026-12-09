@@ -96,7 +96,7 @@ export function MemberAvatar({
       <span
         aria-label={presenceLabel}
         className={`absolute -bottom-0.5 -right-0.5 block h-3 w-3 rounded-full ring-2 ring-white dark:ring-slate-900 ${
-          isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+          isOnline ? 'bg-emerald-500' : 'bg-slate-400'
         }`}
         title={presenceLabel}
       />

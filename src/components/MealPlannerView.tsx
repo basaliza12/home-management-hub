@@ -186,6 +186,15 @@ export function MealPlannerView({
     Partial<Record<MealFoodCategory, string[]>>
   >({});
 
+  useEffect(() => {
+    if (!editingMeal) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEditingMeal(null);
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [editingMeal]);
+
   const isMum = isMumMember(activeMember) || Boolean(activeMember?.rights?.canValidateMeals);
 
   const allSelectedItems = useMemo(() => {
@@ -1688,7 +1697,10 @@ export function MealPlannerView({
       {/* Edit Meal Modal */}
       {editingMeal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingMeal(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs animate-fadeIn"
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-meal-modal-title"

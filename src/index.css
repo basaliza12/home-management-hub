@@ -8,10 +8,21 @@
 }
 
 @layer base {
+  html {
+    color-scheme: light;
+    scroll-behavior: smooth;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #f8fafc;
     color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     transition: background-color 150ms ease, color 150ms ease;
   }
 
@@ -25,6 +36,27 @@
   h3,
   .font-display {
     font-family: var(--font-display);
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  [role='button']:focus-visible,
+  [role='tab']:focus-visible {
+    outline: 2px solid var(--color-teal-600);
+    outline-offset: 2px;
+  }
+
+  html.dark button:focus-visible,
+  html.dark a:focus-visible,
+  html.dark [role='button']:focus-visible,
+  html.dark [role='tab']:focus-visible {
+    outline-color: var(--color-teal-500);
   }
 }
 
@@ -110,12 +142,40 @@ html[data-accent='rose'] {
   }
 }
 
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .animate-value-fade {
   animation: summaryValueFadeIn 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.animate-fadeIn {
+  animation: fadeIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.overflow-y-auto,
+.overflow-x-auto {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+
+html.dark .overflow-y-auto,
+html.dark .overflow-x-auto {
+  scrollbar-color: rgba(71, 85, 105, 0.6) transparent;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-value-fade {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-value-fade,
+  .animate-fadeIn {
     animation: none;
   }
 }

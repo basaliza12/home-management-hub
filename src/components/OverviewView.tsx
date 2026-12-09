@@ -392,8 +392,8 @@ export function OverviewView({
           </span>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center rounded-md bg-teal-800/80 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-teal-200 border border-teal-600/50">
-                {isMorning ? '🌅 Morning Prayer Time' : '🌙 Evening Prayer Time'}
+              <span className="inline-flex items-center rounded-md bg-teal-800/80 px-2.5 py-0.5 text-[11px] font-semibold text-teal-100 border border-teal-600/50">
+                {isMorning ? 'Morning Prayer Time' : 'Evening Prayer Time'}
               </span>
               <span className="text-xs text-teal-200">
                 {formattedToday}
@@ -586,10 +586,10 @@ export function OverviewView({
                     {taskSummary.urgentTasks.length > 0 && (
                       <span
                         data-testid="urgent-tasks-badge"
-                        className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-xs whitespace-nowrap"
+                        className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-800 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300 whitespace-nowrap"
                       >
-                        <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                        <span>Urgent Tasks:</span>
+                        <AlertTriangle className="h-3 w-3 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />
+                        <span>Urgent:</span>
                         <span className="font-mono tabular-nums">
                           {taskSummary.urgentTasks.length}
                         </span>
@@ -662,9 +662,9 @@ export function OverviewView({
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           {isUrgentDue ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-red-300 bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white whitespace-nowrap">
-                              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                              <span>{isOverdue ? 'Urgent · Past Due' : 'Urgent · Due Today'}</span>
+                            <span className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-800 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300 whitespace-nowrap">
+                              <AlertTriangle className="h-3 w-3 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />
+                              <span>{isOverdue ? 'Past Due' : 'Due Today'}</span>
                             </span>
                           ) : (
                             <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">

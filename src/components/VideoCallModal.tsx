@@ -1,4 +1,4 @@
-import { Camera, CameraOff, Maximize2, Mic, MicOff, Minimize2, PhoneOff, Shield, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Camera, CameraOff, Maximize2, Mic, MicOff, Minimize2, PhoneOff, Shield, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { FamilyMember } from '../types/hub';
 import { MemberAvatar } from './MemberAvatar';
@@ -51,6 +51,20 @@ export function VideoCallModal({
     }, 1000);
     return () => clearInterval(interval);
   }, [callState]);
+
+  // Escape closes call notes drawer if open, or minimizes expanded call window
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showNotes) {
+        setShowNotes(false);
+      } else if (!minimized) {
+        setMinimized(true);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showNotes, minimized]);
 
   const formatDuration = (secs: number) => {
     const mins = Math.floor(secs / 60);
@@ -242,9 +256,10 @@ export function VideoCallModal({
                 <button
                   type="button"
                   onClick={() => setShowNotes(false)}
-                  className="text-slate-400 hover:text-white text-xs"
+                  aria-label="Close call notes"
+                  className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
                 >
-                  ✕
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
               <textarea

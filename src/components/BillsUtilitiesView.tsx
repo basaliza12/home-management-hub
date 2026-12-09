@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Edit3,
   Eye,
   Lock,
@@ -18,6 +19,7 @@ import {
   Plus,
   Receipt,
   RefreshCw,
+  Search,
   Tags,
   Target,
   Trash2,
@@ -137,6 +139,8 @@ export function BillsUtilitiesView({
   const [calYear, setCalYear] = useState(now.getFullYear());
   const [calMonth, setCalMonth] = useState(now.getMonth());
   const [categoryFilter, setCategoryFilter] = useState<BillCategory | 'All'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Pending' | 'Paid' | 'Overdue'>('All');
+  const [billSearchQuery, setBillSearchQuery] = useState('');
   const [bulkMode, setBulkMode] = useState(false);
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
@@ -220,6 +224,18 @@ export function BillsUtilitiesView({
       setFormResponsibleId((prev) => prev || requestorOptions[0].id);
     }
   }, [activeMember, requestorOptions]);
+
+  useEffect(() => {
+    if (!isAddBillModalOpen && !isRulesModalOpen && !isCategoriesModalOpen) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (isAddBillModalOpen) setIsAddBillModalOpen(false);
+      if (isRulesModalOpen) setIsRulesModalOpen(false);
+      if (isCategoriesModalOpen) setIsCategoriesModalOpen(false);
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [isAddBillModalOpen, isRulesModalOpen, isCategoriesModalOpen]);
 
   const categorySuggestion = useMemo(
     () => suggestBillCategory(formTitle, recurringRules, bills, customCategories),
@@ -426,28 +442,33 @@ export function BillsUtilitiesView({
     setTimeout(() => setCatSuccess(null), 3000);
   };
 
-  // Filtered bills for selected month (Category + Global Search filters)
+  // Filtered bills for selected month (Category + Status + Local Search + Global Search filters)
   const monthBills = useMemo(() => {
+    const lq = billSearchQuery.trim().toLowerCase();
     const gq = globalSearch.trim().toLowerCase();
     return bills
       .filter((b) => {
         if (!b.dueDate.startsWith(monthKey)) return false;
         if (categoryFilter !== 'All' && b.category !== categoryFilter) return false;
-        if (gq) {
-          const matchesBill =
-            b.title.toLowerCase().includes(gq) ||
-            b.category.toLowerCase().includes(gq) ||
-            b.dueDate.toLowerCase().includes(gq) ||
-            b.status.toLowerCase().includes(gq) ||
-            (b.requestedBy ?? '').toLowerCase().includes(gq) ||
-            (b.reference ?? '').toLowerCase().includes(gq) ||
-            (b.notes ?? '').toLowerCase().includes(gq);
-          if (!matchesBill) return false;
+        if (statusFilter === 'Paid' && b.status !== 'Paid') return false;
+        if (statusFilter === 'Pending' && b.status === 'Paid') return false;
+        if (statusFilter === 'Overdue' && (b.status === 'Paid' || b.dueDate >= todayStr)) {
+          return false;
         }
+        const matchesTerm = (term: string) =>
+          b.title.toLowerCase().includes(term) ||
+          b.category.toLowerCase().includes(term) ||
+          b.dueDate.toLowerCase().includes(term) ||
+          b.status.toLowerCase().includes(term) ||
+          (b.requestedBy ?? '').toLowerCase().includes(term) ||
+          (b.reference ?? '').toLowerCase().includes(term) ||
+          (b.notes ?? '').toLowerCase().includes(term);
+        if (lq && !matchesTerm(lq)) return false;
+        if (gq && !matchesTerm(gq)) return false;
         return true;
       })
       .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-  }, [bills, monthKey, categoryFilter, globalSearch]);
+  }, [bills, monthKey, categoryFilter, statusFilter, billSearchQuery, globalSearch, todayStr]);
 
   const toggleSelectAllBills = () => {
     if (selectedBillIds.length === monthBills.length) {
@@ -673,7 +694,14 @@ export function BillsUtilitiesView({
     [bills, selectedBillId]
   );
 
+  const hasBillFilters =
+    categoryFilter !== 'All' ||
+    statusFilter !== 'All' ||
+    Boolean(billSearchQuery.trim()) ||
+    Boolean(globalSearch.trim());
+
   const handleExportMonthBills = (format: ExportFormat) => {
+    if (monthBills.length === 0) return;
     const headers = [
       'Category',
       'Title',
@@ -682,6 +710,7 @@ export function BillsUtilitiesView({
       'Amount Due',
       'Amount Paid',
       'Remaining',
+      'Currency',
       'Status',
       'Closed Out',
       'Closed By',
@@ -689,7 +718,7 @@ export function BillsUtilitiesView({
       'Paid Date',
       'Reference',
     ];
-    const rows = allMonthBills.map((b) => {
+    const rows = monthBills.map((b) => {
       const remaining = Math.max(0, b.amountDue - b.amountPaid);
       return [
         b.category,
@@ -699,6 +728,7 @@ export function BillsUtilitiesView({
         format === 'pdf' ? formatMoney(b.amountDue, currency) : b.amountDue,
         format === 'pdf' ? formatMoney(b.amountPaid, currency) : b.amountPaid,
         format === 'pdf' ? formatMoney(remaining, currency) : remaining,
+        currency,
         b.status,
         b.closedOut ? 'Yes' : 'No',
         b.closedBy ?? '',
@@ -707,14 +737,27 @@ export function BillsUtilitiesView({
         b.reference ?? '',
       ];
     });
+    const filterParts: string[] = [];
+    if (categoryFilter !== 'All') filterParts.push(`Category: ${categoryFilter}`);
+    if (statusFilter !== 'All') filterParts.push(`Status: ${statusFilter}`);
+    if (billSearchQuery.trim()) filterParts.push(`Search: "${billSearchQuery.trim()}"`);
+
     exportTableData(format, {
-      filenameBase: `home-hub-bills-${monthKey}`,
-      title: `Bills & Utilities - ${monthLabel}`,
-      subtitle: `${allMonthBills.length} bills · Currency: ${currency}`,
+      filenameBase: hasBillFilters
+        ? `home-hub-utility-bills-filtered-${monthKey}`
+        : `home-hub-bills-${monthKey}`,
+      title: `Utility Bills - ${monthLabel}`,
+      subtitle: `${monthBills.length} ${hasBillFilters ? 'filtered ' : ''}bill${monthBills.length === 1 ? '' : 's'}${
+        filterParts.length > 0 ? ` (${filterParts.join(' · ')})` : ''
+      } · Currency: ${currency}`,
       headers,
       rows,
       orientation: 'landscape',
     });
+    setFormFeedback(
+      `Exported ${monthBills.length} ${hasBillFilters ? 'filtered ' : ''}utility bill${monthBills.length === 1 ? '' : 's'} to ${format.toUpperCase()}.`
+    );
+    setTimeout(() => setFormFeedback(null), 3000);
   };
 
   const handleExportMonthlySummary = (format: ExportFormat) => {
@@ -852,7 +895,31 @@ export function BillsUtilitiesView({
             </select>
           </div>
 
-          <ExportFormatButton label="Month" onExport={handleExportMonthBills} />
+          {/* Status Filter */}
+          <div>
+            <label htmlFor="bills-status-filter" className="sr-only">
+              Filter bills by status
+            </label>
+            <select
+              id="bills-status-filter"
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as 'All' | 'Pending' | 'Paid' | 'Overdue')
+              }
+              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-200 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
+            >
+              <option value="All">All Statuses</option>
+              <option value="Pending">Pending / Unpaid</option>
+              <option value="Overdue">Overdue</option>
+              <option value="Paid">Paid</option>
+            </select>
+          </div>
+
+          <ExportFormatButton
+            label={hasBillFilters ? 'Filtered' : 'Month'}
+            disabled={monthBills.length === 0}
+            onExport={handleExportMonthBills}
+          />
 
           <button
             type="button"
@@ -1100,29 +1167,55 @@ export function BillsUtilitiesView({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {workspaceTab === 'breakdown' && (
               <ExportFormatButton label="Summary" compact onExport={handleExportMonthlySummary} />
             )}
             {workspaceTab === 'ledger' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setBulkMode(!bulkMode);
-                  if (bulkMode) {
-                    setSelectedBillIds([]);
-                    setConfirmBulkDelete(false);
-                  }
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  bulkMode
-                    ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
-                }`}
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{bulkMode ? 'Cancel Bulk' : 'Bulk Select'}</span>
-              </button>
+              <>
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={billSearchQuery}
+                    onChange={(e) => setBillSearchQuery(e.target.value)}
+                    placeholder="Filter bills..."
+                    aria-label="Filter utility bills"
+                    className="w-40 sm:w-48 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 py-1.5 pl-8 pr-2.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={monthBills.length === 0}
+                  onClick={() => handleExportMonthBills('csv')}
+                  title={`Export ${monthBills.length} filtered utility bill${monthBills.length === 1 ? '' : 's'} to CSV`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50/80 px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-45 disabled:cursor-not-allowed dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-200 dark:hover:bg-teal-900/60 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="tabular-nums">Export CSV ({monthBills.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkMode(!bulkMode);
+                    if (bulkMode) {
+                      setSelectedBillIds([]);
+                      setConfirmBulkDelete(false);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    bulkMode
+                      ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{bulkMode ? 'Cancel Bulk' : 'Bulk Select'}</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1231,19 +1324,38 @@ export function BillsUtilitiesView({
             {monthBills.length === 0 ? (
               <div className="px-6 py-12 text-center">
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                  No bills scheduled for {monthLabel}
+                  {hasBillFilters
+                    ? `No matching utility bills in ${monthLabel}`
+                    : `No bills scheduled for ${monthLabel}`}
                 </p>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Click Add Bill to schedule an entry or adjust your category filter.
+                  {hasBillFilters
+                    ? 'Try clearing your category, status, or search filter, or schedule a new bill.'
+                    : 'Click Add Bill to schedule an entry or adjust your category filter.'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setIsAddBillModalOpen(true)}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-teal-900 dark:bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:hover:bg-teal-600 transition-colors"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Add Bill</span>
-                </button>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  {hasBillFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategoryFilter('All');
+                        setStatusFilter('All');
+                        setBillSearchQuery('');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                    >
+                      <span>Reset Filters</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsAddBillModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-900 dark:bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 dark:hover:bg-teal-600 transition-colors"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Add Bill</span>
+                  </button>
+                </div>
               </div>
             ) : (
                   <div className="overflow-x-auto">
@@ -1816,7 +1928,10 @@ export function BillsUtilitiesView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-bill-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsAddBillModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs animate-fadeIn"
         >
           <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-2xl">
             <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
@@ -2119,7 +2234,10 @@ export function BillsUtilitiesView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="recurring-rules-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsRulesModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs animate-fadeIn"
         >
           <div className="w-full max-w-xl max-h-[85vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-2xl">
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3.5">
@@ -2246,7 +2364,10 @@ export function BillsUtilitiesView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="bill-categories-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsCategoriesModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs animate-fadeIn"
         >
           <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-2xl">
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3.5">

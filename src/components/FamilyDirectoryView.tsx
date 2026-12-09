@@ -1691,7 +1691,7 @@ export function FamilyDirectoryView({
                               >
                                 <span
                                   className={`h-1.5 w-1.5 rounded-full ${
-                                    effectivelyOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                                    effectivelyOnline ? 'bg-emerald-500' : 'bg-slate-400'
                                   }`}
                                   aria-hidden="true"
                                 />
