@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   ExternalLink,
   Eye,
@@ -175,6 +176,9 @@ export function LoginView({
 
   // Household member profile selection state & PIN input ref
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
+  const [isMemberDropdownOpen, setIsMemberDropdownOpen] = useState(false);
+  const [dropdownFilterActive, setDropdownFilterActive] = useState(false);
+  const memberDropdownRef = useRef<HTMLDivElement>(null);
   const pinInputRef = useRef<HTMLInputElement>(null);
 
   // Streamlined Forgot Password modal & Temporary Password notification state
@@ -298,6 +302,33 @@ export function LoginView({
     );
   }, [selectedMemberId, identifier, selectableMembers]);
 
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        memberDropdownRef.current &&
+        !memberDropdownRef.current.contains(event.target as Node)
+      ) {
+        setIsMemberDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const dropdownMembers = useMemo(() => {
+    if (!dropdownFilterActive) return selectableMembers;
+    const term = identifier.trim().toLowerCase();
+    if (!term) return selectableMembers;
+    return selectableMembers.filter(
+      (m) =>
+        m.name.toLowerCase().includes(term) ||
+        (m.email && m.email !== '—' && m.email.toLowerCase().includes(term)) ||
+        (m.accountLabel && m.accountLabel.toLowerCase().includes(term)) ||
+        (m.phone && m.phone.toLowerCase().includes(term)) ||
+        m.role.toLowerCase().includes(term)
+    );
+  }, [selectableMembers, dropdownFilterActive, identifier]);
+
   const handleSelectMember = (m: FamilyMember) => {
     setSelectedMemberId(m.id);
     const bestIdentifier =
@@ -307,6 +338,8 @@ export function LoginView({
         ? m.accountLabel
         : m.name;
     setIdentifier(bestIdentifier);
+    setIsMemberDropdownOpen(false);
+    setDropdownFilterActive(false);
     setAuthError(null);
     setAuthNotice(null);
     setTimeout(() => {
@@ -1073,133 +1106,216 @@ export function LoginView({
                 </div>
               )}
 
-              <div className="mb-4">
+              <div className="mb-5">
                 <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
                   Sign In to {activeHouseholdName}
                 </h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Select your profile from the member list to enter your PIN, or sign in with your username.
+                  Select your profile from the username dropdown or enter your username, then input your PIN.
                 </p>
               </div>
 
-              {/* Household Member Selector Grid */}
-              {selectableMembers.length > 0 && (
-                <div className="mb-4">
-                  <div className="mb-2 flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <Users className="h-4 w-4 text-teal-800 dark:text-teal-400" />
-                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                        Household Members
-                      </span>
-                    </div>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Tap profile to enter PIN
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 max-h-52 overflow-y-auto p-0.5">
-                    {selectableMembers.map((m) => {
-                      const isSelected = selectedMember?.id === m.id;
-                      const isSysAdmin = isSystemAdminMember(m);
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => handleSelectMember(m)}
-                          className={`group relative flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
-                            isSelected
-                              ? 'border-teal-700 bg-teal-50 dark:border-teal-500 dark:bg-teal-950/60 ring-2 ring-teal-700/30 shadow-xs'
-                              : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-800/40 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <MemberAvatar member={m} size="sm" />
-                          <div className="min-w-0 flex-1">
-                            <p
-                              className={`truncate text-xs font-bold ${
-                                isSelected
-                                  ? 'text-teal-950 dark:text-teal-100'
-                                  : 'text-slate-900 dark:text-slate-100'
-                              }`}
-                            >
-                              {m.name}
-                            </p>
-                            <p className="truncate text-[10px] text-slate-500 dark:text-slate-400">
-                              {isSysAdmin ? 'System Admin' : m.role}
-                            </p>
-                          </div>
-                          {isSelected && (
-                            <span className="flex h-4 w-4 items-center justify-center rounded-full bg-teal-800 text-white dark:bg-teal-600 shrink-0">
-                              <Check className="h-2.5 w-2.5" />
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
               <form onSubmit={handleLoginSubmit} className="space-y-4">
-                {/* Field 1: Email, Phone Number, Name, or Username */}
-                {selectedMember ? (
-                  <div className="flex items-center justify-between rounded-xl border border-teal-200 bg-teal-50/80 px-3.5 py-2.5 text-xs text-teal-950 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-200">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <MemberAvatar member={selectedMember} size="xs" />
-                      <div className="min-w-0">
-                        <p className="font-semibold truncate">
-                          {selectedMember.name}
-                        </p>
-                        <p className="text-[11px] opacity-75 truncate">
-                          {selectedMember.email && selectedMember.email !== '—'
-                            ? selectedMember.email
-                            : selectedMember.accountLabel || selectedMember.role}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedMemberId(null);
-                        setIdentifier('');
-                      }}
-                      className="ml-2 font-semibold text-teal-800 hover:underline dark:text-teal-300 shrink-0"
-                    >
-                      Switch
-                    </button>
-                  </div>
-                ) : (
-                  <div>
+                {/* Field 1: Email, Phone Number, Name, or Username with Household Members Dropdown */}
+                <div ref={memberDropdownRef} className="relative">
+                  <div className="flex items-center justify-between mb-1.5">
                     <label
                       htmlFor="login-identifier"
-                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
-                      Email, Phone Number, Name, or Username
+                      Username / Household Member
                     </label>
-                    <div className="relative">
+                    {selectedMember && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedMemberId(null);
+                          setIdentifier('');
+                          setDropdownFilterActive(false);
+                          setIsMemberDropdownOpen(true);
+                        }}
+                        className="text-[11px] font-semibold text-teal-800 hover:underline dark:text-teal-300"
+                      >
+                        Switch Member
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="relative">
+                    {selectedMember ? (
+                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2">
+                        <MemberAvatar member={selectedMember} size="xs" />
+                      </span>
+                    ) : (
                       <Mail
                         className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
                         aria-hidden="true"
                       />
-                      <input
-                        id="login-identifier"
-                        type="text"
-                        required
-                        autoComplete="username"
-                        value={identifier}
-                        onChange={(e) => {
-                          setIdentifier(e.target.value);
-                          if (authError) setAuthError(null);
-                        }}
-                        placeholder={
-                          selectableMembers.length > 0
-                            ? 'Select profile above or enter username/email'
-                            : 'Enter your username or email'
+                    )}
+                    <input
+                      id="login-identifier"
+                      type="text"
+                      required
+                      autoComplete="username"
+                      role="combobox"
+                      aria-expanded={isMemberDropdownOpen}
+                      aria-controls="login-member-dropdown"
+                      aria-autocomplete="list"
+                      value={identifier}
+                      onFocus={() => {
+                        if (selectableMembers.length > 0) {
+                          setDropdownFilterActive(false);
+                          setIsMemberDropdownOpen(true);
                         }
-                        className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-3 pl-10 pr-4 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-800 focus:outline-none shadow-sm"
-                      />
+                      }}
+                      onClick={() => {
+                        if (selectableMembers.length > 0) {
+                          setDropdownFilterActive(false);
+                          setIsMemberDropdownOpen(true);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setIsMemberDropdownOpen(false);
+                        }
+                      }}
+                      onChange={(e) => {
+                        setIdentifier(e.target.value);
+                        setSelectedMemberId(null);
+                        setDropdownFilterActive(true);
+                        if (selectableMembers.length > 0) {
+                          setIsMemberDropdownOpen(true);
+                        }
+                        if (authError) setAuthError(null);
+                      }}
+                      placeholder={
+                        selectableMembers.length > 0
+                          ? 'Select household member or type username'
+                          : 'Enter your username or email'
+                      }
+                      className={`w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-3 ${
+                        selectedMember ? 'pl-11' : 'pl-10'
+                      } pr-16 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-800 focus:outline-none shadow-sm`}
+                    />
+                    <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                      {identifier && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedMemberId(null);
+                            setIdentifier('');
+                            setDropdownFilterActive(false);
+                            setIsMemberDropdownOpen(true);
+                          }}
+                          aria-label="Clear selected member"
+                          className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                      {selectableMembers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDropdownFilterActive(false);
+                            setIsMemberDropdownOpen((open) => !open);
+                          }}
+                          aria-label="Show household members dropdown"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                        >
+                          <ChevronDown
+                            className={`h-4 w-4 transition-transform ${
+                              isMemberDropdownOpen ? 'rotate-180' : ''
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
                     </div>
                   </div>
-                )}
+
+                  {selectedMember && (
+                    <p className="mt-1.5 text-[11px] font-medium text-teal-800 dark:text-teal-300 truncate">
+                      Selected: <span className="font-bold">{selectedMember.name}</span> ·{' '}
+                      {isSystemAdminMember(selectedMember)
+                        ? 'System Administrator'
+                        : selectedMember.role}
+                    </p>
+                  )}
+
+                  {isMemberDropdownOpen && selectableMembers.length > 0 && (
+                    <div
+                      id="login-member-dropdown"
+                      role="listbox"
+                      aria-label="Household members"
+                      className="absolute left-0 right-0 z-30 mt-1.5 max-h-64 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                    >
+                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 flex items-center justify-between">
+                        <span>Household Members ({dropdownMembers.length})</span>
+                        {dropdownFilterActive && (
+                          <button
+                            type="button"
+                            onClick={() => setDropdownFilterActive(false)}
+                            className="text-teal-700 dark:text-teal-400 hover:underline normal-case font-semibold"
+                          >
+                            Show all
+                          </button>
+                        )}
+                      </div>
+                      {dropdownMembers.length === 0 ? (
+                        <p className="px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400">
+                          No matching household member found. Keep typing your email, phone, or username.
+                        </p>
+                      ) : (
+                        <div className="space-y-0.5">
+                          {dropdownMembers.map((m) => {
+                            const isSelected = selectedMember?.id === m.id;
+                            const isSysAdmin = isSystemAdminMember(m);
+                            const secondary =
+                              m.email && m.email !== '—'
+                                ? m.email
+                                : m.accountLabel || m.phone || m.role;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                role="option"
+                                aria-selected={isSelected}
+                                onClick={() => handleSelectMember(m)}
+                                className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-teal-50 text-teal-950 dark:bg-teal-950/60 dark:text-teal-100'
+                                    : 'text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <MemberAvatar member={m} size="xs" />
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-bold">
+                                      {m.name}
+                                      <span className="ml-1.5 font-normal text-[11px] text-slate-500 dark:text-slate-400">
+                                        ({isSysAdmin ? 'System Admin' : m.role})
+                                      </span>
+                                    </p>
+                                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                      {secondary}
+                                    </p>
+                                  </div>
+                                </div>
+                                {isSelected && (
+                                  <Check
+                                    className="h-4 w-4 text-teal-700 dark:text-teal-400 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 {/* Field 2: Security PIN */}
                 <div>
