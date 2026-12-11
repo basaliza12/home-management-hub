@@ -246,12 +246,12 @@ export function FamilyDirectoryView({
     setDirectoryError(normalized);
   };
 
+  const householdMembers = members;
+
   const filteredMembers = useMemo(() => {
     const q = search.trim().toLowerCase();
     const gq = globalSearch.trim().toLowerCase();
-    return members.filter((m) => {
-      // System administrator can only see the household and its assigned Household Admin!
-      if (isSysAdmin && (!m.isAdmin || isSystemAdminMember(m))) return false;
+    return householdMembers.filter((m) => {
       if (roleFilter !== 'All' && m.role !== roleFilter) return false;
       const matchesQuery = (term: string) =>
         m.name.toLowerCase().includes(term) ||
@@ -265,7 +265,7 @@ export function FamilyDirectoryView({
       if (gq && !matchesQuery(gq)) return false;
       return true;
     });
-  }, [members, search, globalSearch, roleFilter, isSysAdmin]);
+  }, [householdMembers, search, globalSearch, roleFilter]);
 
   const handlePhotoUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -305,10 +305,10 @@ export function FamilyDirectoryView({
       });
       return;
     }
-    const registered = members.filter(
+    const registered = householdMembers.filter(
       (m) => isRegisteredEmail(m.email) || (m.phone && m.phone !== '—') || Boolean(m.pinHash)
     );
-    const targetList = registered.length > 0 ? registered : members;
+    const targetList = registered.length > 0 ? registered : householdMembers;
     const message = formatBulkMemberCredentialsMessage(targetList, {
       householdName,
       appUrl: getAppBaseUrl(),
@@ -462,34 +462,20 @@ export function FamilyDirectoryView({
         : generateMemberEmail(editFirstName, editMiddleName, editSurname) || '—');
     onUpdateMember(
       editingMemberId,
-      isSystemAdminEdit
-        ? {
-            name: composedName,
-            firstName: editFirstName.trim(),
-            middleName: editMiddleName.trim() || undefined,
-            surname: editSurname.trim() || undefined,
-            role: 'System Administrator',
-            email: resolvedEditEmail,
-            phone: undefined,
-            birthday: undefined,
-            dietaryNotes: undefined,
-            accountLabel: editAccountLabel.trim() || undefined,
-            photoUrl: undefined,
-            isAdmin: true,
-          }
-        : {
-            name: composedName,
-            firstName: editFirstName.trim(),
-            middleName: editMiddleName.trim() || undefined,
-            surname: editSurname.trim() || undefined,
-            role: editRole,
-            email: resolvedEditEmail,
-            phone: editPhone.trim() || undefined,
-            birthday: editBirthday || undefined,
-            dietaryNotes: editDietaryNotes.trim() || undefined,
-            accountLabel: editAccountLabel.trim() || undefined,
-            photoUrl: editPhotoUrl,
-          }
+      {
+        name: composedName,
+        firstName: editFirstName.trim(),
+        middleName: editMiddleName.trim() || undefined,
+        surname: editSurname.trim() || undefined,
+        role: isSystemAdminEdit ? 'System Administrator' : editRole,
+        email: resolvedEditEmail,
+        phone: editPhone.trim() || undefined,
+        birthday: editBirthday || undefined,
+        dietaryNotes: editDietaryNotes.trim() || undefined,
+        accountLabel: editAccountLabel.trim() || undefined,
+        photoUrl: editPhotoUrl,
+        ...(isSystemAdminEdit ? { isAdmin: true } : {}),
+      }
     );
     setEditingMemberId(null);
     setFeedback('Member details updated with assigned PIN preserved.');
@@ -707,28 +693,15 @@ export function FamilyDirectoryView({
           </div>
           <div>
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {isSysAdmin ? (
-                <>
-                  <span className="font-semibold text-teal-800 dark:text-teal-300">
-                    {filteredMembers.length} Assigned Household Admin
-                  </span>{' '}
-                  · Household Members Managed Privately by Household Admin
-                </>
-              ) : (
-                <>
-                  <span className="tabular-nums">{members.length}</span> Member{members.length === 1 ? '' : 's'} ·{' '}
-                  <span className="font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                    {members.filter((m) => isMemberEffectivelyOnline(m, nowMs)).length} Online
-                  </span>{' '}
-                  · {members.filter((m) => m.isAdmin).length} Admin ·{' '}
-                  {members.filter((m) => isRegisteredEmail(m.email)).length} Registered Email IDs
-                </>
-              )}
+              <span className="tabular-nums">{householdMembers.length}</span> Member{householdMembers.length === 1 ? '' : 's'} ·{' '}
+              <span className="font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                {householdMembers.filter((m) => isMemberEffectivelyOnline(m, nowMs)).length} Online
+              </span>{' '}
+              · {householdMembers.filter((m) => m.isAdmin).length} Admin ·{' '}
+              {householdMembers.filter((m) => isRegisteredEmail(m.email)).length} Registered Email IDs
             </p>
             <h1 className="font-display mt-0.5 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              {isSysAdmin
-                ? `🛡️ Assigned Household Admin (${householdName})`
-                : '👨‍👩‍👧‍👦 Family Members Directory & Management'}
+              👨‍👩‍👧‍👦 Family Members Directory &amp; Management
             </h1>
           </div>
         </div>
@@ -763,8 +736,8 @@ export function FamilyDirectoryView({
         variant="banner"
       />
 
-      {/* Admin Copy-and-Paste Login Credentials Message Builder (Household Admin only) */}
-      {!isSysAdmin && (
+      {/* Admin Copy-and-Paste Login Credentials Message Builder */}
+      {(isCurrentUserAdmin || isSysAdmin) && (
       <section className="rounded-xl border border-teal-200 dark:border-teal-800/70 bg-teal-50/40 dark:bg-teal-950/30 p-4 sm:p-5 space-y-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
@@ -782,10 +755,10 @@ export function FamilyDirectoryView({
               </div>
               <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
                 <span className="font-mono tabular-nums font-semibold text-teal-900 dark:text-teal-300">
-                  {members.filter((m) => isRegisteredEmail(m.email)).length}
+                  {householdMembers.filter((m) => isRegisteredEmail(m.email)).length}
                 </span>{' '}
                 of{' '}
-                <span className="font-mono tabular-nums font-semibold">{members.length}</span>{' '}
+                <span className="font-mono tabular-nums font-semibold">{householdMembers.length}</span>{' '}
                 members have registered email IDs. Generate a formatted login credentials message
                 for Admin to copy, paste, and send manually to registered members.
               </p>
@@ -861,46 +834,8 @@ export function FamilyDirectoryView({
       </section>
       )}
 
-      {/* Add Family Member Form (Household Admin Only) */}
-      {isSysAdmin ? (
-        <section className="rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 p-5 space-y-3">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2.5 text-teal-950 dark:text-teal-100">
-              <ShieldCheck className="h-5 w-5 text-teal-700 dark:text-teal-400 shrink-0" aria-hidden="true" />
-              <h2 className="font-display text-sm font-bold">
-                🛡️ System Administrator Access Scope
-              </h2>
-            </div>
-            {allHouseholds && Object.keys(allHouseholds).length > 1 && onSelectHousehold && (
-              <div className="flex items-center gap-2">
-                <label
-                  htmlFor="sysadmin-directory-household"
-                  className="text-[11px] font-semibold text-teal-900 dark:text-teal-200 whitespace-nowrap"
-                >
-                  Household Workspace:
-                </label>
-                <select
-                  id="sysadmin-directory-household"
-                  value={activeHouseholdId ?? ''}
-                  onChange={(e) => onSelectHousehold(e.target.value)}
-                  className="rounded-lg border border-teal-300 dark:border-teal-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:border-teal-700 focus:outline-none"
-                >
-                  {Object.values(allHouseholds).map((ws) => (
-                    <option key={ws.householdId} value={ws.householdId}>
-                      {ws.state.preferences.householdName || ws.householdId}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-          <p className="text-xs text-teal-800 dark:text-teal-300 leading-relaxed">
-            As System Administrator, your permissions are strictly limited to creating household workspaces and assigning their Household Admin in the Admin Dashboard.
-            All other household members (children, relatives, household staff) are confidential and can only be added and seen by the Household Admin.
-            You are viewing only the assigned Household Admin for <strong>{householdName}</strong>.
-          </p>
-        </section>
-      ) : isHouseholdAdmin ? (
+      {/* Add Family Member Form (Admin Only) */}
+      {(isCurrentUserAdmin || isSysAdmin) ? (
         <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-4">
             <div className="flex items-center gap-3">
@@ -1141,7 +1076,7 @@ export function FamilyDirectoryView({
                 }}
                 className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
               >
-                {ROLES.filter((r) => isSysAdmin || r !== 'System Administrator').map((r) => (
+                {ROLES.filter((r) => r !== 'System Administrator').map((r) => (
                   <option key={r} value={r}>
                     {r}
                   </option>
@@ -1320,8 +1255,9 @@ export function FamilyDirectoryView({
           >
             All Roles
           </button>
-          {!isSysAdmin &&
-            ROLES.filter((r) => r !== 'System Administrator').map((r) => (
+          {ROLES.filter(
+            (r) => r !== 'System Administrator' || members.some((m) => m.role === r)
+          ).map((r) => (
               <button
                 key={r}
                 type="button"
@@ -1361,13 +1297,10 @@ export function FamilyDirectoryView({
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {filteredMembers.map((member) => {
           const isEditing = editingMemberId === member.id;
-          const isSystemAdminAccount = isSystemAdminMember(member);
-          const isEditingSysAdmin =
-            editRole === 'System Administrator' || isSystemAdminMember(member);
           const phoneValue = member.phone ?? '';
-          const telHref = !isSystemAdminAccount ? formatTelHref(phoneValue) : null;
-          const smsHref = !isSystemAdminAccount ? formatSmsHref(phoneValue) : null;
-          const whatsappHref = !isSystemAdminAccount ? formatWhatsAppHref(phoneValue) : null;
+          const telHref = formatTelHref(phoneValue);
+          const smsHref = formatSmsHref(phoneValue);
+          const whatsappHref = formatWhatsAppHref(phoneValue);
 
           return (
             <article
@@ -1395,8 +1328,6 @@ export function FamilyDirectoryView({
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    {/* Edit Member Photo (omitted for System Administrator) */}
-                    {!isEditingSysAdmin && (
                     <div className="sm:col-span-2 flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 p-2.5">
                       <MemberAvatar
                         member={{
@@ -1433,7 +1364,6 @@ export function FamilyDirectoryView({
                         </button>
                       )}
                     </div>
-                    )}
 
                     <div className="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
                       <div>
@@ -1451,7 +1381,7 @@ export function FamilyDirectoryView({
                           onChange={(e) => {
                             const nextFirst = e.target.value;
                             setEditFirstName(nextFirst);
-                            if (!isEditingSysAdmin) {
+                            if (!isSystemAdminMember(member)) {
                               setEditEmail(
                                 generateMemberEmail(nextFirst, editMiddleName, editSurname)
                               );
@@ -1474,7 +1404,7 @@ export function FamilyDirectoryView({
                           onChange={(e) => {
                             const nextMiddle = e.target.value;
                             setEditMiddleName(nextMiddle);
-                            if (!isEditingSysAdmin) {
+                            if (!isSystemAdminMember(member)) {
                               setEditEmail(
                                 generateMemberEmail(editFirstName, nextMiddle, editSurname)
                               );
@@ -1498,7 +1428,7 @@ export function FamilyDirectoryView({
                           onChange={(e) => {
                             const nextSurname = e.target.value;
                             setEditSurname(nextSurname);
-                            if (!isEditingSysAdmin) {
+                            if (!isSystemAdminMember(member)) {
                               setEditEmail(
                                 generateMemberEmail(editFirstName, editMiddleName, nextSurname)
                               );
@@ -1522,7 +1452,11 @@ export function FamilyDirectoryView({
                         onChange={(e) => setEditRole(e.target.value as FamilyMember['role'])}
                         className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
                       >
-                        {ROLES.filter((r) => isEditingSysAdmin || r !== 'System Administrator').map((r) => (
+                        {ROLES.filter((r) =>
+                          isSystemAdminMember(member)
+                            ? r === 'System Administrator'
+                            : r !== 'System Administrator'
+                        ).map((r) => (
                           <option key={r} value={r}>
                             {r}
                           </option>
@@ -1538,19 +1472,17 @@ export function FamilyDirectoryView({
                         >
                           Email
                         </label>
-                        {!isEditingSysAdmin && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditEmail(
-                                generateMemberEmail(editFirstName, editMiddleName, editSurname)
-                              )
-                            }
-                            className="text-[10px] font-semibold text-teal-800 dark:text-teal-300 hover:underline"
-                          >
-                            Auto-format ID
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditEmail(
+                              generateMemberEmail(editFirstName, editMiddleName, editSurname)
+                            )
+                          }
+                          className="text-[10px] font-semibold text-teal-800 dark:text-teal-300 hover:underline"
+                        >
+                          Auto-format ID
+                        </button>
                       </div>
                       <input
                         id={`edit-email-${member.id}`}
@@ -1560,9 +1492,6 @@ export function FamilyDirectoryView({
                         className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
                       />
                     </div>
-
-                    {!isEditingSysAdmin && (
-                      <>
                         <div>
                           <label
                             htmlFor={`edit-phone-${member.id}`}
@@ -1628,8 +1557,6 @@ export function FamilyDirectoryView({
                             className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
                           />
                         </div>
-                      </>
-                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-3">
@@ -1664,7 +1591,7 @@ export function FamilyDirectoryView({
                           <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                             {ROLE_EMOJI[member.role]} {member.name}
                           </h3>
-                          {!isSystemAdminAccount && member.accountLabel && (
+                          {member.accountLabel && (
                             <span className="text-xs font-semibold text-teal-900 dark:text-teal-400">
                               · {member.accountLabel}
                             </span>
@@ -1712,7 +1639,7 @@ export function FamilyDirectoryView({
                         })()}
                         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                           {member.role}
-                          {!isSystemAdminAccount && member.birthday ? ` · 🎂 Born ${member.birthday}` : ''}
+                          {member.birthday ? ` · 🎂 Born ${member.birthday}` : ''}
                         </p>
                         <p className="mt-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                           {member.mustChangePin ? (
@@ -1740,8 +1667,7 @@ export function FamilyDirectoryView({
                       </div>
                     </div>
 
-                    {!isSysAdmin && (
-                      <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => handleStartEdit(member)}
@@ -1761,14 +1687,22 @@ export function FamilyDirectoryView({
                         <button
                           type="button"
                           onClick={() => onDeleteMember(member.id)}
-                          disabled={!isCurrentUserAdmin || members.length <= 1}
+                          disabled={
+                            !isCurrentUserAdmin ||
+                            members.length <= 1 ||
+                            isSystemAdminMember(member)
+                          }
+                          title={
+                            isSystemAdminMember(member)
+                              ? 'Primary System Administrator account cannot be deleted'
+                              : `Remove ${member.name}`
+                          }
                           aria-label={`Remove ${member.name}`}
                           className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/60 hover:text-red-700 dark:hover:text-red-400 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                         >
                           <Trash2 className="h-4 w-4" aria-hidden="true" />
                         </button>
                       </div>
-                    )}
                   </div>
 
                   {/* Primary Contact & In-App Call Actions */}
@@ -1814,74 +1748,70 @@ export function FamilyDirectoryView({
                       </span>
                     </p>
 
-                    {!isSystemAdminAccount && (
-                      <>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <Phone className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
-                            {telHref ? (
-                              <a
-                                href={telHref}
-                                className="font-mono tabular-nums font-semibold text-teal-900 dark:text-teal-400 hover:underline"
-                              >
-                                {phoneValue}
-                              </a>
-                            ) : (
-                              <span className="font-mono tabular-nums text-slate-400 dark:text-slate-500">
-                                {phoneValue || '—'}
-                              </span>
-                            )}
-                          </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Phone className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
+                        {telHref ? (
+                          <a
+                            href={telHref}
+                            className="font-mono tabular-nums font-semibold text-teal-900 dark:text-teal-400 hover:underline"
+                          >
+                            {phoneValue}
+                          </a>
+                        ) : (
+                          <span className="font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                            {phoneValue || '—'}
+                          </span>
+                        )}
+                      </div>
 
-                          {(telHref || smsHref || whatsappHref) && (
-                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                              {telHref && (
-                                <a
-                                  href={telHref}
-                                  aria-label={`Call ${member.name}`}
-                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200 hover:border-teal-800 dark:hover:border-teal-600 hover:bg-teal-900 dark:hover:bg-teal-700 hover:text-white transition-colors"
-                                >
-                                  <Phone className="h-3 w-3" aria-hidden="true" />
-                                  <span>Phone</span>
-                                </a>
-                              )}
-                              {smsHref && (
-                                <a
-                                  href={smsHref}
-                                  aria-label={`Text ${member.name}`}
-                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200 hover:border-teal-800 dark:hover:border-teal-600 hover:bg-teal-900 dark:hover:bg-teal-700 hover:text-white transition-colors"
-                                >
-                                  <MessageSquare className="h-3 w-3" aria-hidden="true" />
-                                  <span>Text</span>
-                                </a>
-                              )}
-                              {whatsappHref && (
-                                <a
-                                  href={whatsappHref}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={`Contact ${member.name} via WhatsApp`}
-                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/50 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 dark:text-emerald-300 hover:border-emerald-700 hover:bg-emerald-700 hover:text-white transition-colors"
-                                >
-                                  <MessageCircle className="h-3 w-3" aria-hidden="true" />
-                                  <span>Contact via WhatsApp</span>
-                                </a>
-                              )}
-                            </div>
+                      {(telHref || smsHref || whatsappHref) && (
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {telHref && (
+                            <a
+                              href={telHref}
+                              aria-label={`Call ${member.name}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200 hover:border-teal-800 dark:hover:border-teal-600 hover:bg-teal-900 dark:hover:bg-teal-700 hover:text-white transition-colors"
+                            >
+                              <Phone className="h-3 w-3" aria-hidden="true" />
+                              <span>Phone</span>
+                            </a>
+                          )}
+                          {smsHref && (
+                            <a
+                              href={smsHref}
+                              aria-label={`Text ${member.name}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200 hover:border-teal-800 dark:hover:border-teal-600 hover:bg-teal-900 dark:hover:bg-teal-700 hover:text-white transition-colors"
+                            >
+                              <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                              <span>Text</span>
+                            </a>
+                          )}
+                          {whatsappHref && (
+                            <a
+                              href={whatsappHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`Contact ${member.name} via WhatsApp`}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/50 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 dark:text-emerald-300 hover:border-emerald-700 hover:bg-emerald-700 hover:text-white transition-colors"
+                            >
+                              <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                              <span>Contact via WhatsApp</span>
+                            </a>
                           )}
                         </div>
+                      )}
+                    </div>
 
-                        {member.dietaryNotes && (
-                          <p className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
-                            <Users className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
-                            <span>🍽️ Notes: {member.dietaryNotes}</span>
-                          </p>
-                        )}
-                      </>
+                    {member.dietaryNotes && (
+                      <p className="flex items-center gap-2 text-slate-500 dark:text-slate-400">
+                        <Users className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500 shrink-0" aria-hidden="true" />
+                        <span>🍽️ Notes: {member.dietaryNotes}</span>
+                      </p>
                     )}
                   </div>
 
-                  {!isSysAdmin && isCurrentUserAdmin && (
+                  {(isCurrentUserAdmin || isSysAdmin) && (
                     <div className="space-y-3 border-t border-slate-100 dark:border-slate-800 pt-3">
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         <button
@@ -1992,8 +1922,8 @@ export function FamilyDirectoryView({
         })}
       </div>
 
-      {/* Member Rights Panel (Household Admin & Members only; hidden from System Administrator) */}
-      {!isSysAdmin && (
+      {/* Member Rights Panel */}
+      {(true) && (
       <section
         aria-label="Member Rights Panel"
         className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6"

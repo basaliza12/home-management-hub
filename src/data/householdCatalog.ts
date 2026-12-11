@@ -622,8 +622,7 @@ export function isHeadOfHouseMember(
     member.id === 'mem-admin' ||
     member.id.startsWith('mem-admin-') ||
     roleLower === 'system administrator' ||
-    emailLower === 'admin@homemanagementhub.com' ||
-    emailLower === 'admin@homemanagementhub.local' ||
+    emailLower === 'innocent.basaliza@homemanagementhub.local' ||
     emailLower === 'homemanagement-hub.com'
   ) {
     return false;
@@ -1875,29 +1874,31 @@ function addDaysStr(base: Date, offset: number): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
+export const ALL_ADMIN_RIGHTS: MemberRights = {
+  canManageBills: true,
+  canValidateRequests: true,
+  canApproveRequests: true,
+  canValidateMeals: true,
+  canAssignTasks: true,
+  canEditCalendar: true,
+  canManageLedger: true,
+  canEditInventory: true,
+};
+
 export function getDefaultMemberRights(
   role: FamilyMember['role'],
   isAdmin = false,
   isMum = false
 ): MemberRights {
+  if (isAdmin || role === 'System Administrator' || role === 'Head of Household') {
+    return { ...ALL_ADMIN_RIGHTS };
+  }
   if (isMum) {
     return {
       canManageBills: true,
       canValidateRequests: true,
       canApproveRequests: false,
       canValidateMeals: true,
-      canAssignTasks: true,
-      canEditCalendar: true,
-      canManageLedger: true,
-      canEditInventory: true,
-    };
-  }
-  if (isAdmin || role === 'System Administrator' || role === 'Head of Household') {
-    return {
-      canManageBills: true,
-      canValidateRequests: false,
-      canApproveRequests: true,
-      canValidateMeals: false,
       canAssignTasks: true,
       canEditCalendar: true,
       canManageLedger: true,
@@ -2025,7 +2026,7 @@ export function createSeedState(now = new Date()): HubState {
       id: 'mem-admin',
       name: 'System Administrator',
       role: 'System Administrator',
-      email: 'admin@homemanagementhub.local',
+      email: 'innocent.basaliza@homemanagementhub.local',
       accountLabel: 'sysadmin',
       isAdmin: true,
       rights: getDefaultMemberRights('System Administrator', true, false),
@@ -3029,7 +3030,7 @@ export function createSeedAuditLogs(now = new Date()): AuditLogEntry[] {
       eventType: 'ACCOUNT_PROVISIONED',
       category: 'User Management',
       actorName: 'System',
-      target: 'admin@homemanagementhub.local',
+      target: 'innocent.basaliza@homemanagementhub.local',
       description: 'Administrator account provisioned with full system rights and emergency access.',
       severity: 'success',
     },
@@ -3046,35 +3047,46 @@ export function purgeMockDataForDeployment(current?: HubState, now = new Date())
       (m.role === 'System Administrator' ||
         m.id === 'mem-admin' ||
         m.id.startsWith('mem-admin-') ||
-        m.email?.toLowerCase() === 'admin@homemanagementhub.com' ||
-        m.email?.toLowerCase() === 'admin@homemanagementhub.local' ||
+        m.email?.toLowerCase() === 'innocent.basaliza@homemanagementhub.local' ||
         m.email?.toLowerCase() === 'homemanagement-hub.com')
   );
 
-  const primarySource = existingAdmins[0] ?? seed.familyMembers[0];
+  const primarySource =
+    existingAdmins.find((a) => Boolean(a.pinHash && !a.mustChangePin)) ??
+    existingAdmins.find((a) => Boolean(a.pinHash)) ??
+    existingAdmins.find((a) => a.id === 'mem-admin') ??
+    existingAdmins[0] ??
+    seed.familyMembers[0];
 
-  const sanitizedAdmins: FamilyMember[] = (
-    existingAdmins.length > 0 ? existingAdmins : [primarySource]
-  ).map((admin, index) => ({
-    id:
-      admin.id === 'mem-admin' || admin.id.startsWith('mem-admin-')
-        ? admin.id
-        : index === 0
-        ? 'mem-admin'
-        : admin.id,
-    name: admin.name?.trim() || 'System Administrator',
-    role: 'System Administrator',
-    email: admin.email?.trim() || 'admin@homemanagementhub.local',
-    accountLabel: admin.accountLabel?.trim() || 'sysadmin',
-    isAdmin: true,
-    rights: getDefaultMemberRights('System Administrator', true, false),
-    notificationPrefs: admin.notificationPrefs ?? createDefaultNotificationPrefs(),
-    pinHash: admin.pinHash,
-    pinSalt: admin.pinSalt,
-    mustChangePin: admin.mustChangePin,
-    tempPinIssuedAt: admin.tempPinIssuedAt,
-    createdAt: admin.createdAt || isoNow,
-  }));
+  const sanitizedAdmins: FamilyMember[] = [
+    {
+      id: 'mem-admin',
+      name: primarySource.name?.trim() || 'System Administrator',
+      firstName: primarySource.firstName,
+      middleName: primarySource.middleName,
+      surname: primarySource.surname,
+      role: 'System Administrator',
+      email:
+        primarySource.email?.trim() &&
+        primarySource.email.trim() !== '—' &&
+        primarySource.email.trim().toLowerCase() !== 'homemanagement-hub.com'
+          ? primarySource.email.trim()
+          : 'innocent.basaliza@homemanagementhub.local',
+      phone: primarySource.phone,
+      photoUrl: primarySource.photoUrl,
+      birthday: primarySource.birthday,
+      dietaryNotes: primarySource.dietaryNotes,
+      accountLabel: primarySource.accountLabel?.trim() || 'sysadmin',
+      isAdmin: true,
+      rights: getDefaultMemberRights('System Administrator', true, false),
+      notificationPrefs: primarySource.notificationPrefs ?? createDefaultNotificationPrefs(),
+      pinHash: primarySource.pinHash,
+      pinSalt: primarySource.pinSalt,
+      mustChangePin: primarySource.mustChangePin,
+      tempPinIssuedAt: primarySource.tempPinIssuedAt,
+      createdAt: primarySource.createdAt || isoNow,
+    },
+  ];
 
   const existingPrefs = current?.preferences ?? seed.preferences;
   const corePreferences: HubPreferences = {

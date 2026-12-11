@@ -54,6 +54,7 @@ import { addDaysToLocalDateKey, formatMoney, toMonthKey } from '../utils/storage
 interface OverviewViewProps {
   householdName: string;
   familyMembers: FamilyMember[];
+  activeMember?: FamilyMember;
   activeMemberId?: string;
   preferences?: HubPreferences;
   bills?: BillEntry[];
@@ -92,6 +93,7 @@ function toLocalDateStr(date: Date): string {
 export function OverviewView({
   householdName,
   familyMembers,
+  activeMember: propActiveMember,
   activeMemberId,
   preferences,
   bills = [],
@@ -109,10 +111,11 @@ export function OverviewView({
 }: OverviewViewProps) {
   const activeMember = useMemo(
     () =>
+      propActiveMember ??
       familyMembers.find((m) => m.id === activeMemberId) ??
       familyMembers.find((m) => m.isAdmin) ??
       familyMembers[0],
-    [familyMembers, activeMemberId]
+    [propActiveMember, familyMembers, activeMemberId]
   );
 
   const now = new Date();

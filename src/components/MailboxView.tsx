@@ -15,6 +15,7 @@ import { MemberAvatar } from './MemberAvatar';
 interface MailboxViewProps {
   messages: MailboxMessage[];
   members: FamilyMember[];
+  activeMember?: FamilyMember;
   activeMemberId?: string;
   householdName?: string;
   isSysAdmin?: boolean;
@@ -51,6 +52,7 @@ const FOLDER_EMOJI: Record<'inbox' | 'sent' | 'starred', string> = {
 export function MailboxView({
   messages,
   members,
+  activeMember: propActiveMember,
   activeMemberId,
   isSysAdmin = false,
   globalSearch = '',
@@ -62,13 +64,13 @@ export function MailboxView({
   onReportError,
   onStartVideoCall,
 }: MailboxViewProps) {
-  const viewerId = activeMemberId ?? members[0]?.id ?? 'mem-1';
+  const viewerId = propActiveMember?.id ?? activeMemberId ?? members[0]?.id ?? 'mem-1';
   const [folder, setFolder] = useState<'inbox' | 'sent' | 'starred'>('inbox');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(messages[0]?.id ?? null);
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
 
-  const viewer = members.find((m) => m.id === viewerId) ?? members[0];
+  const viewer = propActiveMember ?? members.find((m) => m.id === viewerId) ?? members[0];
 
   // Compose state (internal household messaging only)
   const [toMemberId, setToMemberId] = useState<string>('all');
@@ -249,13 +251,15 @@ export function MailboxView({
               className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-800 dark:focus:border-teal-500 focus:outline-none"
             >
               <option value="all">
-                {isSysAdmin ? 'All Assigned Household Admins' : 'All Household'}
+                All Household
               </option>
-              {members.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {formatMailboxLabel(m)}
-                </option>
-              ))}
+              {members
+                .filter((m) => m.id !== viewerId)
+                .map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {formatMailboxLabel(m)}
+                  </option>
+                ))}
             </select>
           </div>
 

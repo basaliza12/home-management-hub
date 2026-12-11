@@ -1,3 +1,4 @@
+import { AdminDashboard, AdminDashboardProps } from './AdminDashboard';
 import {
   Bell,
   Camera,
@@ -85,8 +86,8 @@ interface SettingsViewProps {
   onSyncNow: () => void;
   onOpenTab: (tab: ActiveTab) => void;
   onLogout: () => void;
-  activeSection?: 'general' | 'budget-alerts' | 'backup';
-  onChangeSection?: (section: 'general' | 'budget-alerts' | 'backup') => void;
+  activeSection?: 'general' | 'budget-alerts' | 'backup' | 'admin';
+  onChangeSection?: (section: 'general' | 'budget-alerts' | 'backup' | 'admin') => void;
   backupProps?: {
     state: HubState;
     isSysAdmin?: boolean;
@@ -94,6 +95,7 @@ interface SettingsViewProps {
     onToggleTestEnvironment?: (enabled: boolean) => void;
     onImportState: (next: HubState) => void;
   };
+  adminDashboardProps?: AdminDashboardProps;
 }
 
 export function SettingsView({
@@ -120,6 +122,7 @@ export function SettingsView({
   activeSection,
   onChangeSection,
   backupProps,
+  adminDashboardProps,
 }: SettingsViewProps) {
   const isSysAdmin = isSystemAdminMember(activeMember);
   const canAccessBackup = Boolean(backupProps && (Boolean(activeMember?.isAdmin) || isSysAdmin));
@@ -189,15 +192,15 @@ export function SettingsView({
   const [prefsNotice, setPrefsNotice] = useState<string | null>(null);
 
   // Settings sub-section navigation state (controlled or local fallback)
-  const [localSubTab, setLocalSubTab] = useState<'general' | 'budget-alerts' | 'backup'>('general');
+  const [localSubTab, setLocalSubTab] = useState<'general' | 'budget-alerts' | 'backup' | 'admin'>('general');
   const rawSection = activeSection ?? localSubTab;
-  const settingsSubTab: 'general' | 'budget-alerts' | 'backup' =
-    rawSection === 'backup' && !canAccessBackup
+  const settingsSubTab: 'general' | 'budget-alerts' | 'backup' | 'admin' =
+    rawSection === 'admin' && !adminDashboardProps
       ? 'general'
-      : rawSection === 'budget-alerts' && isSysAdmin
+      : rawSection === 'backup' && !canAccessBackup
       ? 'general'
       : rawSection;
-  const setSettingsSubTab = (next: 'general' | 'budget-alerts' | 'backup') => {
+  const setSettingsSubTab = (next: 'general' | 'budget-alerts' | 'backup' | 'admin') => {
     setLocalSubTab(next);
     onChangeSection?.(next);
   };
@@ -287,26 +290,16 @@ export function SettingsView({
     const composedName = composeFullName(firstName, middleName, surname);
     if (!firstName.trim() || !composedName) return;
     setProfileError(null);
-    if (isSysAdmin) {
-      onUpdateOwnProfile({
-        name: composedName,
-        firstName: firstName.trim(),
-        middleName: middleName.trim() || undefined,
-        surname: surname.trim() || undefined,
-        email: email.trim() || '—',
-      });
-    } else {
-      onUpdateOwnProfile({
-        name: composedName,
-        firstName: firstName.trim(),
-        middleName: middleName.trim() || undefined,
-        surname: surname.trim() || undefined,
-        email: email.trim() || '—',
-        phone: phone.trim() || undefined,
-        birthday: birthday || undefined,
-        dietaryNotes: dietaryNotes.trim() || undefined,
-      });
-    }
+    onUpdateOwnProfile({
+      name: composedName,
+      firstName: firstName.trim(),
+      middleName: middleName.trim() || undefined,
+      surname: surname.trim() || undefined,
+      email: email.trim() || '—',
+      phone: phone.trim() || undefined,
+      birthday: birthday || undefined,
+      dietaryNotes: dietaryNotes.trim() || undefined,
+    });
     setProfileNotice('Profile details saved.');
     window.setTimeout(() => setProfileNotice(null), 3000);
   };
@@ -402,7 +395,6 @@ export function SettingsView({
         </button>
       </div>
 
-      {(!isSysAdmin || canAccessBackup) && (
         <div
           role="tablist"
           aria-label="Settings sections"
@@ -421,21 +413,19 @@ export function SettingsView({
           >
             ⚙️ General Settings &amp; Profile
           </button>
-          {!isSysAdmin && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={settingsSubTab === 'budget-alerts'}
-              onClick={() => setSettingsSubTab('budget-alerts')}
-              className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
-                settingsSubTab === 'budget-alerts'
-                  ? 'bg-teal-900 text-white shadow-sm'
-                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-              }`}
-            >
-              🎯 Budget Alerts Configuration
-            </button>
-          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={settingsSubTab === 'budget-alerts'}
+            onClick={() => setSettingsSubTab('budget-alerts')}
+            className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+              settingsSubTab === 'budget-alerts'
+                ? 'bg-teal-900 text-white shadow-sm'
+                : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+            }`}
+          >
+            🎯 Budget Alerts Configuration
+          </button>
           {canAccessBackup && (
             <button
               type="button"
@@ -452,10 +442,29 @@ export function SettingsView({
               <span>Backup, Export &amp; Publishing</span>
             </button>
           )}
+          {Boolean(adminDashboardProps) && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={settingsSubTab === 'admin'}
+              onClick={() => setSettingsSubTab('admin')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+                settingsSubTab === 'admin'
+                  ? 'bg-teal-900 text-white shadow-sm'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-rose-500" aria-hidden="true" />
+              <span>{isSysAdmin ? 'System Admin Dashboard' : 'Admin Dashboard'}</span>
+            </button>
+          )}
         </div>
+
+      {settingsSubTab === 'admin' && adminDashboardProps && (
+        <AdminDashboard {...adminDashboardProps} />
       )}
 
-      {!isSysAdmin && settingsSubTab === 'budget-alerts' && (
+      {settingsSubTab === 'budget-alerts' && (
         <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900 max-w-3xl">
           <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
             <div>
@@ -541,12 +550,10 @@ export function SettingsView({
               </div>
               <div>
                 <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  {isSysAdmin ? '🛡️ System Administrator Profile' : '🪪 My Profile & Member Photo'}
+                  🪪 My Profile &amp; Member Photo
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {isSysAdmin
-                    ? 'System Administrator accounts store only Name, Role, and Email'
-                    : 'Update your portrait, contact details, and birthday'}
+                  Update your portrait, contact details, and birthday
                 </p>
               </div>
             </div>
@@ -563,45 +570,43 @@ export function SettingsView({
             </p>
           )}
 
-          {/* Member Photo Controls (hidden for System Administrator) */}
-          {!isSysAdmin && (
-            <div className="mt-5 flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/60">
-              <MemberAvatar member={activeMember} size="xl" />
-              <div className="min-w-0 flex-1 space-y-2">
-                <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {activeMember.name}
-                  {activeMember.accountLabel ? ` · ${activeMember.accountLabel}` : ''}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {activeMember.role}
-                  {activeMember.isAdmin ? ' · Admin' : ''}
-                </p>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-teal-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 transition-colors">
-                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{photoBusy ? 'Uploading...' : 'Upload Photo'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      disabled={photoBusy}
-                      onChange={handlePhotoChange}
-                      className="hidden"
-                    />
-                  </label>
-                  {activeMember.photoUrl && (
-                    <button
-                      type="button"
-                      onClick={() => onUpdateOwnProfile({ photoUrl: undefined })}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-red-50 hover:text-red-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                      <span>Remove</span>
-                    </button>
-                  )}
-                </div>
+          {/* Member Photo Controls */}
+          <div className="mt-5 flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/60">
+            <MemberAvatar member={activeMember} size="xl" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                {activeMember.name}
+                {activeMember.accountLabel ? ` · ${activeMember.accountLabel}` : ''}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {activeMember.role}
+                {activeMember.isAdmin ? ' · Admin' : ''}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-teal-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 transition-colors">
+                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{photoBusy ? 'Uploading...' : 'Upload Photo'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={photoBusy}
+                    onChange={handlePhotoChange}
+                    className="hidden"
+                  />
+                </label>
+                {activeMember.photoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateOwnProfile({ photoUrl: undefined })}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-red-50 hover:text-red-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    <span>Remove</span>
+                  </button>
+                )}
               </div>
             </div>
-          )}
+          </div>
 
           <form onSubmit={handleSaveProfile} className="mt-5 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div className="sm:col-span-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -659,7 +664,7 @@ export function SettingsView({
                 htmlFor="settings-email"
                 className="block text-xs font-medium text-slate-700 dark:text-slate-300"
               >
-                {isSysAdmin ? 'System Administrator Email / Login ID' : 'Login Email Address'}
+                Login Email Address
               </label>
               <input
                 id="settings-email"
@@ -670,68 +675,55 @@ export function SettingsView({
               />
             </div>
 
-            {isSysAdmin ? (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Account Role
-                </label>
-                <div className="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200">
-                  System Administrator
-                </div>
-              </div>
-            ) : (
-              <>
-                <div>
-                  <label
-                    htmlFor="settings-phone"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                  >
-                    Login Phone Number
-                  </label>
-                  <input
-                    id="settings-phone"
-                    type="text"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+256 7XX XXX XXX"
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
-                </div>
+            <div>
+              <label
+                htmlFor="settings-phone"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Login Phone Number
+              </label>
+              <input
+                id="settings-phone"
+                type="text"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+256 7XX XXX XXX"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
 
-                <div>
-                  <label
-                    htmlFor="settings-bday"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                  >
-                    Birthday (Synced to Calendar)
-                  </label>
-                  <input
-                    id="settings-bday"
-                    type="date"
-                    value={birthday}
-                    onChange={(e) => setBirthday(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
-                </div>
+            <div>
+              <label
+                htmlFor="settings-bday"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Birthday (Synced to Calendar)
+              </label>
+              <input
+                id="settings-bday"
+                type="date"
+                value={birthday}
+                onChange={(e) => setBirthday(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
 
-                <div>
-                  <label
-                    htmlFor="settings-diet"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                  >
-                    Dietary / Care Notes
-                  </label>
-                  <input
-                    id="settings-diet"
-                    type="text"
-                    value={dietaryNotes}
-                    onChange={(e) => setDietaryNotes(e.target.value)}
-                    placeholder="Optional notes"
-                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
-                  />
-                </div>
-              </>
-            )}
+            <div>
+              <label
+                htmlFor="settings-diet"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Dietary / Care Notes
+              </label>
+              <input
+                id="settings-diet"
+                type="text"
+                value={dietaryNotes}
+                onChange={(e) => setDietaryNotes(e.target.value)}
+                placeholder="Optional notes"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500"
+              />
+            </div>
 
             <div className="sm:col-span-2 pt-1">
               <button
@@ -872,7 +864,7 @@ export function SettingsView({
             </button>
           </form>
 
-          {activeMember.isAdmin && !isSysAdmin && (
+          {(activeMember.isAdmin || isSysAdmin) && (
             <div className="mt-6 space-y-3">
               <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between dark:border-teal-900 dark:bg-teal-950/40">
                 <div>
@@ -1016,8 +1008,6 @@ export function SettingsView({
         </div>
 
         <form onSubmit={handleSaveAppearance} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {!isSysAdmin && (
-            <>
               <div>
                 <label
                   htmlFor="pref-hh-name"
@@ -1087,8 +1077,6 @@ export function SettingsView({
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-teal-800 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
-            </>
-          )}
 
           <div className="sm:col-span-2 lg:col-span-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -1188,16 +1176,10 @@ export function SettingsView({
                 🔔 Notifications &amp; Household Alerts
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {isSysAdmin ? (
-                  'Manage alert preferences for your System Administrator session'
-                ) : (
-                  <>
-                    <span className="font-mono tabular-nums font-semibold text-emerald-800 dark:text-emerald-300">
-                      {membersWithAlertsOn} of {members.length}
-                    </span>{' '}
-                    family members have notifications active across household workflows
-                  </>
-                )}
+                <span className="font-mono tabular-nums font-semibold text-emerald-800 dark:text-emerald-300">
+                  {membersWithAlertsOn} of {members.length}
+                </span>{' '}
+                family members have notifications active across household workflows
               </p>
             </div>
           </div>
@@ -1277,7 +1259,7 @@ export function SettingsView({
                 Send Test Alert
               </button>
 
-              {activeMember.isAdmin && !isSysAdmin && (
+              {(activeMember.isAdmin || isSysAdmin) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1359,10 +1341,7 @@ export function SettingsView({
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {(isSysAdmin
-            ? deviceSyncs.filter((dev) => dev.memberId === activeMember.id || dev.deviceId === currentDeviceId)
-            : deviceSyncs
-          ).map((dev) => {
+          {deviceSyncs.map((dev) => {
             const isSelf = dev.deviceId === currentDeviceId;
             return (
               <div

@@ -19,6 +19,7 @@ import {
 import { createDefaultNotificationPrefs } from './notifications';
 import {
   DEFAULT_HOUSEHOLD_NAME,
+  deduplicateSystemAdminMembers,
   loadHubState,
   normalizeHubState,
   PRIMARY_HOUSEHOLD_ID,
@@ -39,49 +40,94 @@ export function hasCachedOfflineMultiStore(): boolean {
 }
 
 export function ensureSystemAdminInStore(store: MultiHouseholdStore): MultiHouseholdStore {
-  const existingSysAdmin = findSystemAdminInStore(store.households);
-  if (existingSysAdmin) {
-    return store;
-  }
-
-  const targetId =
+  const primaryId =
     (store.households[PRIMARY_HOUSEHOLD_ID] ? PRIMARY_HOUSEHOLD_ID : undefined) ??
     (store.households[store.activeHouseholdId] ? store.activeHouseholdId : undefined) ??
     Object.keys(store.households)[0];
 
-  if (!targetId || !store.households[targetId]) {
+  if (!primaryId || !store.households[primaryId]) {
     return store;
   }
 
   const nowIso = new Date().toISOString();
-  const targetWs = store.households[targetId];
-  const defaultSysAdmin: FamilyMember = {
-    id: 'mem-admin',
-    name: 'System Administrator',
-    role: 'System Administrator',
-    email: 'admin@homemanagementhub.local',
-    accountLabel: 'sysadmin',
-    isAdmin: true,
-    rights: getDefaultMemberRights('System Administrator', true, false),
-    notificationPrefs: createDefaultNotificationPrefs(),
-    mustChangePin: true,
-    createdAt: nowIso,
+  const targetWs = store.households[primaryId];
+  const dedupedMembers = deduplicateSystemAdminMembers(targetWs.state.familyMembers);
+  const existingSysAdmin = dedupedMembers.find((m) => isSystemAdminMember(m));
+
+  const finalMembers: FamilyMember[] = existingSysAdmin
+    ? dedupedMembers
+    : [
+        {
+          id: 'mem-admin',
+          name: 'System Administrator',
+          role: 'System Administrator',
+          email: 'innocent.basaliza@homemanagementhub.local',
+          accountLabel: 'sysadmin',
+          isAdmin: true,
+          rights: getDefaultMemberRights('System Administrator', true, false),
+          notificationPrefs: createDefaultNotificationPrefs(),
+          mustChangePin: true,
+          createdAt: nowIso,
+        },
+        ...dedupedMembers,
+      ];
+
+  const mainWs: HouseholdWorkspace = {
+    ...targetWs,
+    householdId: PRIMARY_HOUSEHOLD_ID,
+    state: {
+      ...targetWs.state,
+      familyMembers: finalMembers,
+      preferences: {
+        ...targetWs.state.preferences,
+        householdId: PRIMARY_HOUSEHOLD_ID,
+        householdName: targetWs.state.preferences.householdName || DEFAULT_HOUSEHOLD_NAME,
+      },
+    },
+    updatedAt: targetWs.updatedAt || nowIso,
   };
 
   return {
-    ...store,
+    version: 2,
+    activeHouseholdId: PRIMARY_HOUSEHOLD_ID,
+    testEnvironment: Boolean(store.testEnvironment),
     households: {
-      ...store.households,
-      [targetId]: {
-        ...targetWs,
-        state: {
-          ...targetWs.state,
-          familyMembers: [defaultSysAdmin, ...targetWs.state.familyMembers],
-        },
-        updatedAt: nowIso,
-      },
+      [PRIMARY_HOUSEHOLD_ID]: mainWs,
     },
   };
+}
+
+export function enforceSingleMainHouseholdStore(store: MultiHouseholdStore): MultiHouseholdStore {
+  const targetWs =
+    store.households[PRIMARY_HOUSEHOLD_ID] ??
+    store.households[store.activeHouseholdId] ??
+    Object.values(store.households)[0];
+
+  if (!targetWs) {
+    return store;
+  }
+
+  const normalizedState = normalizeHubState(targetWs.state, PRIMARY_HOUSEHOLD_ID);
+  return ensureSystemAdminInStore({
+    version: 2,
+    activeHouseholdId: PRIMARY_HOUSEHOLD_ID,
+    testEnvironment: Boolean(store.testEnvironment),
+    households: {
+      [PRIMARY_HOUSEHOLD_ID]: {
+        householdId: PRIMARY_HOUSEHOLD_ID,
+        state: {
+          ...normalizedState,
+          preferences: {
+            ...normalizedState.preferences,
+            householdId: PRIMARY_HOUSEHOLD_ID,
+            householdName: normalizedState.preferences.householdName || DEFAULT_HOUSEHOLD_NAME,
+          },
+        },
+        createdAt: targetWs.createdAt || new Date().toISOString(),
+        updatedAt: targetWs.updatedAt || new Date().toISOString(),
+      },
+    },
+  });
 }
 
 function buildCompactStoreForStorage(store: MultiHouseholdStore): MultiHouseholdStore {
@@ -149,19 +195,21 @@ export function loadMultiHouseholdStore(): MultiHouseholdStore {
           }
           const hhKeys = Object.keys(normalizedHouseholds);
           if (hhKeys.length > 0) {
-            const activeId =
-              parsed.activeHouseholdId && normalizedHouseholds[parsed.activeHouseholdId]
-                ? parsed.activeHouseholdId
-                : normalizedHouseholds[PRIMARY_HOUSEHOLD_ID]
-                ? PRIMARY_HOUSEHOLD_ID
-                : hhKeys[0];
-            const restored = ensureSystemAdminInStore({
+            const primaryKey = normalizedHouseholds[PRIMARY_HOUSEHOLD_ID] ? PRIMARY_HOUSEHOLD_ID : hhKeys[0];
+            const primaryWs = normalizedHouseholds[primaryKey];
+            primaryWs.householdId = PRIMARY_HOUSEHOLD_ID;
+            primaryWs.state.preferences.householdId = PRIMARY_HOUSEHOLD_ID;
+            primaryWs.state.preferences.householdName = DEFAULT_HOUSEHOLD_NAME;
+            const singleHouseholdRecord: Record<string, HouseholdWorkspace> = {
+              [PRIMARY_HOUSEHOLD_ID]: primaryWs,
+            };
+            const restored = enforceSingleMainHouseholdStore({
               version: 2,
-              activeHouseholdId: activeId,
+              activeHouseholdId: PRIMARY_HOUSEHOLD_ID,
               testEnvironment: Boolean(parsed.testEnvironment),
-              households: normalizedHouseholds,
+              households: singleHouseholdRecord,
             });
-            inMemoryMultiStoreCache = restored;
+            saveMultiHouseholdStore(restored);
             return restored;
           }
         }
@@ -323,8 +371,7 @@ export function findHouseholdByAdminIdentifier(
   if (
     lower === 'admin' ||
     lower === 'system administrator' ||
-    lower === 'admin@homemanagementhub.com' ||
-    lower === 'admin@homemanagementhub.local' ||
+    lower === 'innocent.basaliza@homemanagementhub.local' ||
     lower === 'homemanagement-hub.com'
   ) {
     for (const ws of workspaces) {

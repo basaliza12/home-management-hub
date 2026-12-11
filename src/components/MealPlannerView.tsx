@@ -195,7 +195,11 @@ export function MealPlannerView({
     return () => window.removeEventListener('keydown', handleEscape);
   }, [editingMeal]);
 
-  const isMum = isMumMember(activeMember) || Boolean(activeMember?.rights?.canValidateMeals);
+  const isMum =
+    isMumMember(activeMember) ||
+    Boolean(activeMember?.rights?.canValidateMeals) ||
+    Boolean(activeMember?.isAdmin) ||
+    isSystemAdminMember(activeMember);
 
   const allSelectedItems = useMemo(() => {
     const items: string[] = [];

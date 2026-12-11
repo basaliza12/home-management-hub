@@ -55,7 +55,7 @@ import {
 import { downloadTextFile, escapeCsvCell, formatMoney, toLocalDateKey } from '../utils/storage';
 import { MemberAvatar } from './MemberAvatar';
 
-interface AdminDashboardProps {
+export interface AdminDashboardProps {
   activeMember: FamilyMember;
   members: FamilyMember[];
   preferences: HubPreferences;
@@ -290,9 +290,7 @@ export function AdminDashboard({
   // All other household members are strictly hidden from the System Administrator.
   const filteredMembers = useMemo(() => {
     return members.filter((m) => {
-      if (isSysAdmin && (!m.isAdmin || isSystemAdminMember(m))) {
-        return false;
-      }
+      if (isSystemAdminMember(m)) return false;
       const matchRole = roleFilter === 'all' || m.role === roleFilter;
       const term = searchMember.trim().toLowerCase();
       const matchSearch =
@@ -303,7 +301,7 @@ export function AdminDashboard({
         (m.accountLabel && m.accountLabel.toLowerCase().includes(term));
       return matchRole && matchSearch;
     });
-  }, [members, searchMember, roleFilter, isSysAdmin]);
+  }, [members, searchMember, roleFilter]);
 
   const handleOpenAssignAdminModal = (hhId: string, currentAdmin?: FamilyMember) => {
     const ws = households ? households[hhId] : undefined;
@@ -409,19 +407,8 @@ export function AdminDashboard({
 
   // Scoped Audit Logs: System Administrator only sees household-provisioning & system/config logs (no private member details)
   const scopedAuditLogs = useMemo(() => {
-    const list = auditLogs || [];
-    if (!isSysAdmin) return list;
-    return list.filter(
-      (log) =>
-        log.category === 'System' ||
-        log.category === 'Configuration' ||
-        log.eventType === 'HOUSEHOLD_REGISTERED' ||
-        log.eventType === 'HOUSEHOLD_ADMIN_ASSIGNED' ||
-        log.eventType === 'SYSTEM_CONFIG_UPDATED' ||
-        log.eventType === 'ADMIN_MANUAL_NOTE' ||
-        log.eventType === 'PRODUCTION_DATABASE_CLEANED'
-    );
-  }, [auditLogs, isSysAdmin]);
+    return auditLogs || [];
+  }, [auditLogs]);
 
   // Filtered Audit Logs
   const filteredAuditLogs = useMemo(() => {
@@ -511,13 +498,12 @@ export function AdminDashboard({
       '--------------------------------------------------',
     ];
 
-    const lines = members.map((m, idx) => {
-      const isSysAdmin = isSystemAdminMember(m);
-      const creds = isSysAdmin
-        ? `Admin ID: ${m.email}${m.accountLabel ? ` (Username: ${m.accountLabel})` : ''} | PIN: ${m.mustChangePin || !m.pinHash ? 'Temp PIN (12345)' : 'Personal PIN set'}`
-        : `Login ID: ${m.email || m.phone || m.name} | PIN: ${m.mustChangePin ? 'Temp PIN (12345)' : m.pinHash ? 'Personal PIN set' : 'Ask Admin'}`;
-      return `${idx + 1}. ${m.name} (${m.role}${m.accountLabel ? ` · ${m.accountLabel}` : ''})\n   ${creds}`;
-    });
+    const lines = members
+      .filter((m) => !isSystemAdminMember(m))
+      .map((m, idx) => {
+        const creds = `Login ID: ${m.email || m.phone || m.name} | PIN: ${m.mustChangePin ? 'Temp PIN (12345)' : m.pinHash ? 'Personal PIN set' : 'Ask Admin'}`;
+        return `${idx + 1}. ${m.name} (${m.role}${m.accountLabel ? ` · ${m.accountLabel}` : ''})\n   ${creds}`;
+      });
 
     const fullText = [...header, ...lines].join('\n\n');
     navigator.clipboard?.writeText(fullText).then(() => {
@@ -754,9 +740,7 @@ export function AdminDashboard({
               {isSysAdmin ? 'System Administrator Dashboard' : 'Household Admin Dashboard'}
             </h1>
             <p className="mt-1 max-w-2xl text-sm text-slate-300">
-              {isSysAdmin
-                ? 'Provision household workspaces and assign each household’s dedicated Household Admin. Other household members remain private to their Household Admin.'
-                : 'Manage household member credentials, inspect real-time audit logs, and configure household security policies.'}
+              Manage Basaliza Hub members, full administrative rights, credentials, and real-time audit logs.
             </p>
           </div>
 
@@ -783,33 +767,28 @@ export function AdminDashboard({
                 {isSysAdmin ? 'System Admin Account' : 'Household Admin Account'}
               </div>
               <div className="font-mono text-xs font-bold text-teal-200">
-                {activeMember.email || 'admin@homemanagementhub.local'}
+                {activeMember.email || 'innocent.basaliza@homemanagementhub.local'}
                 {isSysAdmin && (activeMember.accountLabel || 'sysadmin')
                   ? ` · @${activeMember.accountLabel || 'sysadmin'}`
                   : ''}
               </div>
             </div>
-            {isSysAdmin ? (
-              onRegisterHousehold && (
-                <button
-                  type="button"
-                  onClick={() => setIsNewHouseholdModalOpen(true)}
-                  className="inline-flex items-center gap-2 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
-                >
-                  <Plus className="h-4 w-4" />
-                  Add Household &amp; Assign Admin
-                </button>
-              )
-            ) : (
-              <button
-                type="button"
-                onClick={handleBulkCopyCredentials}
-                className="inline-flex items-center gap-2 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
-              >
-                <Copy className="h-4 w-4" />
-                Copy Member Credentials Roster
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setIsAddModalOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-teal-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 cursor-pointer"
+            >
+              <UserPlus className="h-4 w-4" />
+              + Add Member
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkCopyCredentials}
+              className="inline-flex items-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ring-1 ring-white/15 cursor-pointer"
+            >
+              <Copy className="h-4 w-4" />
+              Copy Member Credentials Roster
+            </button>
           </div>
         </div>
 
@@ -817,20 +796,14 @@ export function AdminDashboard({
         <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-xl bg-white/5 p-3.5 ring-1 ring-white/10">
             <div className="flex items-center gap-2 text-xs font-medium text-slate-300">
-              {isSysAdmin ? (
-                <Building2 className="h-4 w-4 text-teal-400" />
-              ) : (
-                <Users className="h-4 w-4 text-teal-400" />
-              )}
-              {isSysAdmin ? 'Total Households' : 'Household Members'}
+              <Users className="h-4 w-4 text-teal-400" />
+              Household Members
             </div>
             <div className="mt-1.5 text-xl font-bold text-white tabular-nums">
-              {isSysAdmin ? Object.keys(households ?? {}).length || householdCount : members.length}
+              {members.filter((m) => !isSystemAdminMember(m)).length}
             </div>
             <div className="text-[11px] text-teal-300">
-              {isSysAdmin
-                ? `${Object.values(households ?? {}).filter((ws) => Boolean(getHouseholdAssignedAdmin(ws))).length} Assigned Household Admins`
-                : `${members.filter((m) => m.isAdmin).length} Admin · ${members.filter((m) => !isSystemAdminMember(m)).length} Household Members`}
+              {`${members.filter((m) => !isSystemAdminMember(m) && m.isAdmin).length} Admin · ${members.filter((m) => !isSystemAdminMember(m)).length} Household Members`}
             </div>
           </div>
 
@@ -918,9 +891,9 @@ export function AdminDashboard({
           }`}
         >
           <Users className="h-4 w-4" />
-          <span>{isSysAdmin ? 'Households & Assigned Admin' : 'User Accounts & Credentials'}</span>
+          <span>User Accounts &amp; Credentials</span>
           <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-            {isSysAdmin ? Object.keys(households ?? {}).length || householdCount : members.length}
+            {members.filter((m) => !isSystemAdminMember(m)).length}
           </span>
         </button>
 
@@ -1036,8 +1009,8 @@ export function AdminDashboard({
 
           {/* ========================================================= */}
           {/* SYSTEM ADMINISTRATOR: GLOBAL HOUSEHOLD WORKSPACES         */}
-          {/* ========================================================= */}
-          {isSysAdmin && households && (
+          {/* Single Household Mode: Basaliza Hub only */}
+          {false && households && (
             <div className="rounded-2xl border border-teal-200 bg-white p-5 shadow-sm dark:border-teal-900/60 dark:bg-slate-900">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-100 pb-4 dark:border-slate-800">
                 <div className="flex items-center gap-3">
@@ -1053,25 +1026,14 @@ export function AdminDashboard({
                     </p>
                   </div>
                 </div>
-
-                {onRegisterHousehold && (
-                  <button
-                    type="button"
-                    onClick={() => setIsNewHouseholdModalOpen(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-800 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-teal-700 transition"
-                  >
-                    <Plus className="h-4 w-4" />
-                    Add Household &amp; Assign Admin
-                  </button>
-                )}
               </div>
 
               {/* Household Workspaces Grid */}
               <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-                {Object.values(households).map((ws) => {
+                {Object.values(households ?? {}).map((ws) => {
                   const assignedAdmin = getHouseholdAssignedAdmin(ws);
                   const isCurrentActive = ws.householdId === (activeHouseholdId ?? preferences.householdId);
-                  const totalHouseholds = Object.keys(households).length;
+                  const totalHouseholds = Object.keys(households ?? {}).length;
                   const isConfirmingDeleteHh = confirmDeleteHouseholdId === ws.householdId;
                   const isConfirmingDeleteAdmin =
                     assignedAdmin &&
@@ -1277,20 +1239,7 @@ export function AdminDashboard({
             </div>
           )}
 
-          {/* Privacy & Scope Notice for System Administrator */}
-          {isSysAdmin && (
-            <div className="rounded-xl border border-teal-200 bg-teal-50/70 p-4 text-xs text-teal-900 dark:border-teal-900/60 dark:bg-teal-950/40 dark:text-teal-200">
-              <div className="flex items-center gap-2 font-bold">
-                <ShieldCheck className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-                <span>🛡️ System Administrator Confidentiality Scope</span>
-              </div>
-              <p className="mt-1 leading-relaxed">
-                As System Administrator, you manage household workspaces and their assigned Household Admins.
-                All other family members (children, relatives, household staff) are private to the household and can only be added and seen by their Household Admin.
-                The list below displays only the assigned Household Admin for this workspace.
-              </p>
-            </div>
-          )}
+
 
           {/* Controls Bar */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1299,55 +1248,37 @@ export function AdminDashboard({
                 <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                 <input
                   type="text"
-                  placeholder={
-                    isSysAdmin
-                      ? 'Search assigned Household Admin...'
-                      : 'Search members by name, email, phone...'
-                  }
+                  placeholder="Search members by name, email, phone..."
                   value={searchMember}
                   onChange={(e) => setSearchMember(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs placeholder-slate-400 focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                 />
               </div>
 
-              {!isSysAdmin && (
-                <select
-                  value={roleFilter}
-                  onChange={(e) => setRoleFilter(e.target.value)}
-                  aria-label="Filter members by role"
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                >
-                  <option value="all">All Roles</option>
-                  {ROLE_OPTIONS.filter((role) => role !== 'System Administrator').map((role) => (
-                    <option key={role} value={role}>
-                      {role}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                aria-label="Filter members by role"
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <option value="all">All Roles</option>
+                {ROLE_OPTIONS.filter((role) => role !== 'System Administrator').map((role) => (
+                  <option key={role} value={role}>
+                    {role}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {isSysAdmin && onRegisterHousehold && (
-                <button
-                  type="button"
-                  onClick={() => setIsNewHouseholdModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-teal-700 bg-white px-3.5 py-2 text-xs font-bold text-teal-900 shadow-xs hover:bg-teal-50 dark:border-teal-600 dark:bg-slate-900 dark:text-teal-300 dark:hover:bg-slate-800"
-                >
-                  <Building2 className="h-4 w-4" />
-                  + Add Household &amp; Assign Admin
-                </button>
-              )}
-              {isHhAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setIsAddModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-teal-800 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-teal-700"
-                >
-                  <UserPlus className="h-4 w-4" />
-                  Register New Member
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setIsAddModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-teal-800 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-teal-700 cursor-pointer"
+              >
+                <UserPlus className="h-4 w-4" />
+                + Add Member
+              </button>
             </div>
           </div>
 
@@ -1360,7 +1291,6 @@ export function AdminDashboard({
                 (m) => Boolean(m.isAdmin) || isSystemAdminMember(m)
               ).length;
               const canDeleteMember =
-                !isSysAdmin &&
                 !isPrimaryAdmin &&
                 member.id !== activeMember.id &&
                 (!isSysAdminAccount || adminCount > 1);
@@ -1403,10 +1333,10 @@ export function AdminDashboard({
                         <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                           <span>Role: <strong>{isSysAdminAccount ? 'System Administrator' : member.role}</strong></span>
                           <span>Email: <strong>{member.email}</strong></span>
-                          {!isSysAdminAccount && member.phone && (
+                          {member.phone && (
                             <span>Phone: <strong>{member.phone}</strong></span>
                           )}
-                          {!isSysAdminAccount && member.birthday && (
+                          {member.birthday && (
                             <span>Birthday: <strong>{member.birthday}</strong></span>
                           )}
                         </div>
@@ -1513,8 +1443,6 @@ export function AdminDashboard({
                         </button>
                       )}
 
-                      {!isSysAdmin && (
-                        <>
                           <button
                             type="button"
                             onClick={() => handleCopyCredentials(member)}
@@ -1541,8 +1469,6 @@ export function AdminDashboard({
                             <KeyRound className="h-3.5 w-3.5" />
                             Reset Temp PIN
                           </button>
-                        </>
-                      )}
 
                       {canDeleteMember && (
                         confirmDeleteMemberId === member.id ? (
@@ -1596,9 +1522,7 @@ export function AdminDashboard({
               <div className="rounded-2xl border border-dashed border-slate-300 p-8 text-center dark:border-slate-700">
                 <Users className="mx-auto h-8 w-8 text-slate-400" />
                 <p className="mt-2 text-sm font-semibold text-slate-700 dark:text-slate-300">
-                  {isSysAdmin
-                    ? 'No assigned Household Admin found for this workspace.'
-                    : 'No members match your search criteria.'}
+                  No members match your search criteria.
                 </p>
               </div>
             )}
@@ -1632,11 +1556,11 @@ export function AdminDashboard({
                 className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
               >
                 <option value="all">All Categories</option>
-                {!isSysAdmin && <option value="Security">Security</option>}
-                {!isSysAdmin && <option value="User Management">User Management</option>}
+                <option value="Security">Security</option>
+                <option value="User Management">User Management</option>
                 <option value="Configuration">Configuration</option>
                 <option value="System">System</option>
-                {!isSysAdmin && <option value="Operations">Operations</option>}
+                <option value="Operations">Operations</option>
               </select>
 
               <select
@@ -2098,7 +2022,7 @@ export function AdminDashboard({
                   }}
                   className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 >
-                  {ROLE_OPTIONS.filter((r) => isSysAdmin || r !== 'System Administrator').map((r) => (
+                  {ROLE_OPTIONS.filter((r) => r !== 'System Administrator').map((r) => (
                     <option key={r} value={r}>
                       {r}
                     </option>

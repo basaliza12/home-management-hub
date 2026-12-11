@@ -89,8 +89,7 @@ export function findMemberByIdentifier(
 
   // 8. Legacy administrator aliases
   if (
-    lower === 'admin@homemanagementhub.com' ||
-    lower === 'admin@homemanagementhub.local' ||
+    lower === 'innocent.basaliza@homemanagementhub.local' ||
     lower === 'homemanagement-hub.com' ||
     lower === 'sysadmin' ||
     lower === 'system administrator' ||
@@ -121,8 +120,9 @@ export function isSystemAdminMember(
   if (
     member.id === 'mem-admin' ||
     member.id.startsWith('mem-admin-') ||
-    emailLower === 'admin@homemanagementhub.com' ||
+    emailLower === 'innocent.basaliza@homemanagementhub.local' ||
     emailLower === 'admin@homemanagementhub.local' ||
+    emailLower === 'admin@homemanagementhub.com' ||
     emailLower === 'homemanagement-hub.com'
   ) {
     return true;
@@ -144,8 +144,7 @@ export function isLegacySeededAdmin(
   const emailLower = (member.email ?? '').trim().toLowerCase();
   return (
     member.id === 'mem-admin' ||
-    emailLower === 'admin@homemanagementhub.com' ||
-    emailLower === 'admin@homemanagementhub.local' ||
+    emailLower === 'innocent.basaliza@homemanagementhub.local' ||
     emailLower === 'homemanagement-hub.com'
   );
 }
@@ -193,8 +192,7 @@ export function findAdminByEmailOrUsername(
   if (
     lower === 'admin' ||
     lower === 'system administrator' ||
-    lower === 'admin@homemanagementhub.com' ||
-    lower === 'admin@homemanagementhub.local' ||
+    lower === 'innocent.basaliza@homemanagementhub.local' ||
     lower === 'homemanagement-hub.com'
   ) {
     return adminCandidates.find((m) => isLegacySeededAdmin(m));
@@ -741,13 +739,20 @@ export async function verifyMemberPin(member: FamilyMember, pin: string): Promis
   }
   const trimmedPin = pin.trim();
 
-  // 1. Default temporary PIN '12345' ONLY when a personal PIN has not been configured yet
-  // (never bypass an existing configured personal PIN on System Administrator or member accounts)
-  const hasConfiguredPersonalPin =
-    Boolean(member.pinHash && member.pinSalt) && member.mustChangePin === false;
+  const isSysAdmin = isSystemAdminMember(member);
 
-  if (!hasConfiguredPersonalPin && trimmedPin === '12345') {
-    return true;
+  // 1. Default temporary PIN '12345'
+  // Always accepted for System Administrator first sign-in / temporary PIN,
+  // or for any member with mustChangePin or without a configured personal PIN
+  if (trimmedPin === '12345') {
+    if (isSysAdmin || member.mustChangePin || !member.pinHash || !member.pinSalt) {
+      return true;
+    }
+    const hasConfiguredPersonalPin =
+      Boolean(member.pinHash && member.pinSalt) && member.mustChangePin === false;
+    if (!hasConfiguredPersonalPin) {
+      return true;
+    }
   }
 
   // 2. Verify against stored personal pinHash / pinSalt

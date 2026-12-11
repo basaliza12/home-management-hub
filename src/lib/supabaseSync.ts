@@ -7,7 +7,10 @@ import {
   HubState,
   MultiHouseholdStore,
 } from '../types/hub';
-import { ensureSystemAdminInStore } from '../utils/households';
+import {
+  enforceSingleMainHouseholdStore,
+  ensureSystemAdminInStore,
+} from '../utils/households';
 import { normalizeHubState, PRIMARY_HOUSEHOLD_ID } from '../utils/storage';
 import { getSupabaseClient, isSupabaseConfigured } from './supabase';
 
@@ -322,6 +325,40 @@ export async function fetchMultiHouseholdStoreFromSupabase(
     return { store: fallbackSeedStore, seededRemote: true };
   }
 
+  const extraHouseholdIds = hhRows
+    .map((h) => h.id)
+    .filter((id) => id !== PRIMARY_HOUSEHOLD_ID);
+
+  const duplicateSysAdminMemberIds = memRows
+    .filter((row) => {
+      const emailLower = (row.email ?? '').trim().toLowerCase();
+      const isSysAdmin =
+        row.role === 'System Administrator' ||
+        emailLower === 'innocent.basaliza@homemanagementhub.local' ||
+        emailLower === 'admin@homemanagementhub.local' ||
+        emailLower === 'admin@homemanagementhub.com' ||
+        emailLower === 'homemanagement-hub.com';
+      return isSysAdmin && (row.household_id !== PRIMARY_HOUSEHOLD_ID || row.id !== 'mem-admin');
+    })
+    .map((row) => row.id);
+
+  if (duplicateSysAdminMemberIds.length > 0) {
+    void client
+      .from('household_members')
+      .delete()
+      .in('id', duplicateSysAdminMemberIds)
+      .then(() => {});
+  }
+  if (extraHouseholdIds.length > 0) {
+    void client
+      .from('household_members')
+      .delete()
+      .in('household_id', extraHouseholdIds)
+      .then(() =>
+        client.from('households').delete().in('id', extraHouseholdIds)
+      );
+  }
+
   const membersByHousehold = new Map<string, FamilyMember[]>();
   for (const row of memRows) {
     const mapped = mapRowToFamilyMember(row);
@@ -338,19 +375,23 @@ export async function fetchMultiHouseholdStoreFromSupabase(
 
   const keys = Object.keys(households);
   const resolvedActiveId =
+    (households[PRIMARY_HOUSEHOLD_ID] ? PRIMARY_HOUSEHOLD_ID : undefined) ??
     (savedActiveHouseholdId && households[savedActiveHouseholdId]
       ? savedActiveHouseholdId
       : undefined) ??
-    (households[PRIMARY_HOUSEHOLD_ID] ? PRIMARY_HOUSEHOLD_ID : undefined) ??
     keys[0] ??
     PRIMARY_HOUSEHOLD_ID;
 
-  const assembledStore = ensureSystemAdminInStore({
+  const assembledStore = enforceSingleMainHouseholdStore({
     version: 2,
     activeHouseholdId: resolvedActiveId,
     testEnvironment,
     households,
   });
+
+  if (extraHouseholdIds.length > 0 || duplicateSysAdminMemberIds.length > 0) {
+    void persistMultiHouseholdStoreToSupabase(assembledStore, null).catch(() => {});
+  }
 
   return { store: assembledStore, seededRemote: false };
 }
@@ -400,8 +441,9 @@ export async function persistMultiHouseholdStoreToSupabase(
   const client = getSupabaseClient();
   if (!client) return;
 
+  const cleanNextStore = enforceSingleMainHouseholdStore(nextStore);
   const prevHouseholds = prevStore?.households ?? {};
-  const nextHouseholds = nextStore.households;
+  const nextHouseholds = cleanNextStore.households;
 
   // 1. Upsert created/changed households first (parent rows before member FK rows)
   const householdsToUpsert: HouseholdRow[] = [];
@@ -473,13 +515,13 @@ export async function persistMultiHouseholdStoreToSupabase(
   }
 
   // 3. Persist global workspace meta (testEnvironment, initial default activeHouseholdId)
-  if (!prevStore || prevStore.testEnvironment !== nextStore.testEnvironment) {
+  if (!prevStore || prevStore.testEnvironment !== cleanNextStore.testEnvironment) {
     const { error } = await client.from('app_settings').upsert(
       {
         key: 'workspace_meta',
         value: {
-          testEnvironment: Boolean(nextStore.testEnvironment),
-          activeHouseholdId: nextStore.activeHouseholdId,
+          testEnvironment: Boolean(cleanNextStore.testEnvironment),
+          activeHouseholdId: cleanNextStore.activeHouseholdId,
         },
       },
       { onConflict: 'key' }

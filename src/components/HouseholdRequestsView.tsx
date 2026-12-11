@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { HOUSEHOLD_CATALOG, HOUSEHOLD_CATEGORIES, isDadMember } from '../data/householdCatalog';
+import { isSystemAdminMember } from '../utils/auth';
 import {
   CurrencyCode,
   FamilyMember,
@@ -226,8 +227,14 @@ export function HouseholdRequestsView({
     };
   }, [isAddModalOpen, itemDropdownOpen]);
 
-  const canValidate = Boolean(activeMember?.rights?.canValidateRequests);
-  const canApprove = Boolean(activeMember?.rights?.canApproveRequests);
+  const canValidate =
+    Boolean(activeMember?.rights?.canValidateRequests) ||
+    Boolean(activeMember?.isAdmin) ||
+    isSystemAdminMember(activeMember);
+  const canApprove =
+    Boolean(activeMember?.rights?.canApproveRequests) ||
+    Boolean(activeMember?.isAdmin) ||
+    isSystemAdminMember(activeMember);
   const isDad = isDadMember(activeMember);
 
   const getCategoryItemsWithCustom = useMemo(() => {

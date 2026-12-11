@@ -13,8 +13,10 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
   initializeFirestore,
+  limit,
   onSnapshot,
   persistentLocalCache,
   persistentMultipleTabManager,
@@ -29,6 +31,7 @@ import firebaseConfig from '../firebase-applet-config.json';
 import { getDefaultMemberRights, isMumMember } from './data/householdCatalog';
 import type { CurrencyCode, FamilyMember, HubState, MemberRights } from './types/hub';
 import { isSystemAdminMember } from './utils/auth';
+import { deduplicateSystemAdminMembers } from './utils/storage';
 
 setLogLevel('silent');
 
@@ -250,6 +253,18 @@ export interface FirestoreMemberDoc {
 }
 
 function normalizeRightsForFirestore(member: FamilyMember): MemberRights {
+  if (member.isAdmin || member.role === 'System Administrator' || member.role === 'Head of Household') {
+    return {
+      canManageBills: true,
+      canValidateRequests: true,
+      canApproveRequests: true,
+      canValidateMeals: true,
+      canAssignTasks: true,
+      canEditCalendar: true,
+      canManageLedger: true,
+      canEditInventory: true,
+    };
+  }
   const defaults = getDefaultMemberRights(
     member.role,
     Boolean(member.isAdmin),
@@ -294,44 +309,20 @@ export function sanitizeMemberForFirestore(
   const isSysAdmin = isSystemAdminMember(member);
   const accountLabel = clampString(member.accountLabel, 60);
 
-  if (isSysAdmin) {
-    const adminDoc: FirestoreMemberDoc = {
-      id: member.id.slice(0, 128),
-      householdId: cleanHouseholdId,
-      householdOwnerUid: ownerUid,
-      name: (member.name.trim() || 'System Administrator').slice(0, 120),
-      role: 'System Administrator',
-      email: (member.email.trim() || 'admin@homemanagementhub.com').slice(0, 160),
-      isAdmin: true,
-      rights: getDefaultMemberRights('System Administrator', true, false),
-      createdAt: (member.createdAt || new Date().toISOString()).slice(0, 64),
-      updatedAt: new Date().toISOString().slice(0, 64),
-    };
-    if (accountLabel) {
-      adminDoc.accountLabel = accountLabel;
-    }
-    if (typeof member.isOnline === 'boolean') {
-      adminDoc.isOnline = member.isOnline;
-    }
-    const adminLastSeenAt = clampString(member.lastSeenAt, 64);
-    if (adminLastSeenAt) {
-      adminDoc.lastSeenAt = adminLastSeenAt;
-    }
-    if (updatedByUid && updatedByUid.length <= 128) {
-      adminDoc.updatedByUid = updatedByUid;
-    }
-    return adminDoc;
-  }
-
   const docData: FirestoreMemberDoc = {
     id: member.id.slice(0, 128),
     householdId: cleanHouseholdId,
     householdOwnerUid: ownerUid,
-    name: (member.name.trim() || 'Family Member').slice(0, 120),
-    role: member.role,
-    email: (member.email.trim() || '—').slice(0, 160),
-    isAdmin: Boolean(member.isAdmin),
-    rights: normalizeRightsForFirestore(member),
+    name: (member.name.trim() || (isSysAdmin ? 'System Administrator' : 'Family Member')).slice(0, 120),
+    role: isSysAdmin ? 'System Administrator' : member.role,
+    email: (
+      member.email.trim() ||
+      (isSysAdmin ? 'innocent.basaliza@homemanagementhub.local' : '—')
+    ).slice(0, 160),
+    isAdmin: isSysAdmin ? true : Boolean(member.isAdmin),
+    rights: isSysAdmin
+      ? getDefaultMemberRights('System Administrator', true, false)
+      : normalizeRightsForFirestore(member),
     createdAt: (member.createdAt || new Date().toISOString()).slice(0, 64),
     updatedAt: new Date().toISOString().slice(0, 64),
   };
@@ -470,15 +461,109 @@ export async function syncAllMembersToFirestore(
 ): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const uniqueMembers = deduplicateSystemAdminMembers(members);
   try {
     const ownerUid = await ensureHouseholdDocInFirestore(cleanHouseholdId, householdMeta);
-    for (const member of members) {
+    for (const member of uniqueMembers) {
       await syncMemberToFirestore(member, cleanHouseholdId, householdMeta, ownerUid);
     }
   } catch (error) {
     if (isFirestoreOfflineOrUnavailable(error)) return;
     throw error;
   }
+}
+
+export async function cleanupExtraHouseholdsAndDuplicatesInFirestore(
+  firebaseUser: User,
+  primaryHouseholdId = 'hh-primary',
+  isAppAdmin = false
+): Promise<{ deletedHouseholds: number; deletedDuplicateMembers: number }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { deletedHouseholds: 0, deletedDuplicateMembers: 0 };
+  }
+  const cleanPrimaryId = (primaryHouseholdId.trim() || 'hh-primary').slice(0, 128);
+  const canManage = isAppAdmin || isBootstrappedAdminEmail(firebaseUser.email);
+  if (!canManage) {
+    return { deletedHouseholds: 0, deletedDuplicateMembers: 0 };
+  }
+
+  let deletedHouseholds = 0;
+  let deletedDuplicateMembers = 0;
+
+  try {
+    const householdsRef = collection(db, 'households');
+    const hhQuery = isBootstrappedAdminEmail(firebaseUser.email)
+      ? query(householdsRef, limit(50))
+      : query(householdsRef, where('ownerUid', '==', firebaseUser.uid), limit(50));
+    const hhSnap = await getDocs(hhQuery);
+
+    for (const hhDoc of hhSnap.docs) {
+      if (hhDoc.id === cleanPrimaryId) continue;
+      try {
+        const extraMembersSnap = await getDocs(
+          query(collection(db, 'households', hhDoc.id, 'members'), limit(100))
+        );
+        for (const memberDoc of extraMembersSnap.docs) {
+          if (memberDoc.id === 'mem-admin') continue;
+          try {
+            await deleteDoc(doc(db, 'households', hhDoc.id, 'members', memberDoc.id));
+          } catch {
+            // Skip protected or permission-restricted docs cleanly
+          }
+        }
+        await deleteDoc(doc(db, 'households', hhDoc.id));
+        deletedHouseholds += 1;
+      } catch (err) {
+        if (isFirestoreOfflineOrUnavailable(err)) return { deletedHouseholds, deletedDuplicateMembers };
+      }
+    }
+
+    const primaryMembersPath = `households/${cleanPrimaryId}/members`;
+    const primaryMembersSnap = await getDocs(
+      query(collection(db, 'households', cleanPrimaryId, 'members'), limit(100))
+    );
+    for (const memberDoc of primaryMembersSnap.docs) {
+      const data = memberDoc.data() as Partial<FirestoreMemberDoc>;
+      const emailLower = (data.email ?? '').trim().toLowerCase();
+      const isSysAdminAccount =
+        isSystemAdminMember({
+          id: memberDoc.id,
+          role: data.role ?? 'Relative',
+          email: data.email ?? '',
+          isAdmin: Boolean(data.isAdmin),
+        }) ||
+        emailLower === 'innocent.basaliza@homemanagementhub.local' ||
+        emailLower === 'admin@homemanagementhub.local' ||
+        emailLower === 'admin@homemanagementhub.com' ||
+        emailLower === 'homemanagement-hub.com';
+
+      if (isSysAdminAccount && memberDoc.id !== 'mem-admin') {
+        try {
+          await deleteDoc(doc(db, 'households', cleanPrimaryId, 'members', memberDoc.id));
+          deletedDuplicateMembers += 1;
+        } catch (err) {
+          if (isFirestoreOfflineOrUnavailable(err)) {
+            return { deletedHouseholds, deletedDuplicateMembers };
+          }
+          handleFirestoreError(err, OperationType.DELETE, `${primaryMembersPath}/${memberDoc.id}`);
+        }
+      }
+    }
+  } catch (error) {
+    if (isFirestoreOfflineOrUnavailable(error)) {
+      return { deletedHouseholds, deletedDuplicateMembers };
+    }
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code ?? '').toLowerCase()
+        : '';
+    if (code === 'permission-denied') {
+      return { deletedHouseholds, deletedDuplicateMembers };
+    }
+    handleFirestoreError(error, OperationType.LIST, 'households');
+  }
+
+  return { deletedHouseholds, deletedDuplicateMembers };
 }
 
 export async function syncMemberPresenceToFirestore(
@@ -529,8 +614,7 @@ export function isBootstrappedAdminEmail(email?: string | null): boolean {
   if (!email) return false;
   const normalized = email.trim().toLowerCase();
   return (
-    normalized === 'admin@homemanagementhub.com' ||
-    normalized === 'admin@homemanagementhub.local' ||
+    normalized === 'innocent.basaliza@homemanagementhub.local' ||
     normalized === 'homemanagement-hub.com' ||
     normalized === 'basaliza12@gmail.com'
   );
@@ -559,10 +643,10 @@ export function subscribeToFirestoreMembers(
   const path = `households/${cleanHouseholdId}/members`;
   const membersRef = collection(db, 'households', cleanHouseholdId, 'members');
   const q = isBootstrappedAdminEmail(firebaseUser.email)
-    ? membersRef
+    ? query(membersRef, limit(100))
     : isAppAdmin
-    ? query(membersRef, where('householdOwnerUid', '==', firebaseUser.uid))
-    : query(membersRef, where('email', '==', firebaseUser.email ?? ''));
+    ? query(membersRef, where('householdOwnerUid', '==', firebaseUser.uid), limit(100))
+    : query(membersRef, where('email', '==', firebaseUser.email ?? ''), limit(100));
 
   return onSnapshot(
     q,

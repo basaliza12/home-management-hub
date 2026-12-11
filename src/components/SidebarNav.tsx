@@ -96,21 +96,6 @@ export function SidebarNav({
   void isTestEnvironment;
 
   const groups: { title: string; items: NavItemConfig[] }[] = [
-    ...(canSeeAdminTabs
-      ? [
-          {
-            title: isSysAdmin ? '🛡️ System Administration' : '🛡️ Administration',
-            items: [
-              {
-                id: 'admin' as ActiveTab,
-                label: isSysAdmin ? 'System Admin Dashboard' : 'Admin Dashboard',
-                icon: ShieldCheck,
-                iconColorClass: 'text-rose-600',
-              },
-            ],
-          },
-        ]
-      : []),
     {
       title: '🏡 Workspace',
       items: [
@@ -227,7 +212,7 @@ export function SidebarNav({
       <div className="flex items-center justify-between border-b border-slate-200 bg-gradient-to-r from-teal-50/80 via-white to-sky-50/60 px-5 py-4 dark:border-slate-800 dark:from-slate-900 dark:via-slate-900 dark:to-slate-800">
         <button
           type="button"
-          onClick={() => handleSelect(isSysAdmin ? 'admin' : 'overview')}
+          onClick={() => handleSelect('overview')}
           className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-800 rounded"
         >
           <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-teal-900 text-xs font-bold text-white shadow-xs">

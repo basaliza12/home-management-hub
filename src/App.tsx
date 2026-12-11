@@ -33,6 +33,7 @@ import {
 } from './data/householdCatalog';
 import {
   auth,
+  cleanupExtraHouseholdsAndDuplicatesInFirestore,
   deleteMemberFromFirestore,
   isFirebaseAdminEmail,
   signInWithGoogleForCloudSync,
@@ -66,6 +67,7 @@ import { buildBudgetThresholdNotifications } from './utils/budgetAlerts';
 import { upsertDeviceSyncRecord } from './utils/deviceSync';
 import {
   createNewHouseholdWorkspace,
+  enforceSingleMainHouseholdStore,
   ensureSystemAdminInStore,
   findHeadOfHouseholdAdmin,
   findHouseholdForMemberOrInvite,
@@ -127,6 +129,7 @@ import {
 import {
   addDaysToLocalDateKey,
   calculateRequestTotalAmount,
+  deduplicateSystemAdminMembers,
   forceTriggerRecurringCycles,
   formatDueDateForMonth,
   formatMoney,
@@ -145,7 +148,7 @@ const INACTIVITY_WARNING_MS = 4 * 60 * 1000;
 
 export default function App() {
   const [multiStore, setMultiStore] = useState<MultiHouseholdStore>(() =>
-    loadMultiHouseholdStore()
+    enforceSingleMainHouseholdStore(loadMultiHouseholdStore())
   );
   const multiStoreRef = useRef<MultiHouseholdStore>(multiStore);
   multiStoreRef.current = multiStore;
@@ -193,13 +196,18 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [financesSubTab, setFinancesSubTab] = useState<FinancesSubTab>('analytics');
-  const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'budget-alerts' | 'backup'>('general');
+  const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'budget-alerts' | 'backup' | 'admin'>('general');
   const [globalSearch, setGlobalSearch] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handleSelectTab = useCallback((tab: ActiveTab) => {
     if (tab === 'backup') {
       setSettingsSubTab('backup');
+      setActiveTab('settings');
+      return;
+    }
+    if (tab === 'admin') {
+      setSettingsSubTab('admin');
       setActiveTab('settings');
       return;
     }
@@ -332,18 +340,11 @@ export default function App() {
   const isSysAdmin = isSystemAdminMember(activeMember);
   const isTestEnvironment = Boolean(multiStore.testEnvironment);
 
-  // PRIVACY & RBAC: System Administrator can ONLY see the household workspace and its assigned admin!
-  // All other household members are strictly hidden from the System Administrator.
-  // Household Admins and members can view all household members.
-  const visibleFamilyMembers = useMemo(() => {
-    if (!isSysAdmin) {
-      return state.familyMembers.filter((m) => !isSystemAdminMember(m));
-    }
-    // For System Administrator: ONLY show the household's assigned Household Admin (never regular members)
-    return state.familyMembers.filter(
-      (m) => Boolean(m.isAdmin) && !isSystemAdminMember(m)
-    );
-  }, [isSysAdmin, state.familyMembers]);
+  // System Administrator is a platform operator account, not a Household Member.
+  const visibleFamilyMembers = useMemo(
+    () => state.familyMembers.filter((m) => !isSystemAdminMember(m)),
+    [state.familyMembers]
+  );
 
   const isDad = isDadMember(activeMember);
 
@@ -581,11 +582,11 @@ export default function App() {
           households = updatedHouseholds;
         }
 
-        const nextStore: MultiHouseholdStore = {
+        const nextStore = enforceSingleMainHouseholdStore({
           ...remoteStore,
           activeHouseholdId: preservedActiveId,
           households,
-        };
+        });
         skipNextSupabasePushRef.current = nextStore;
         lastSyncedStoreRef.current = nextStore;
         saveMultiHouseholdStore(nextStore);
@@ -798,13 +799,40 @@ export default function App() {
   }, [isOnline, unsyncedChanges, flushStoreToSupabase]);
 
   // Track Firebase Authentication state for Cloud Firestore member permissions sync
+  const cleanedFirestoreUidRef = useRef<string | null>(null);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setFirebaseAuthReady(true);
+      if (!user) {
+        cleanedFirestoreUidRef.current = null;
+      }
     });
     return () => unsub();
   }, []);
+
+  // Delete any extra Firestore households and duplicate innocent.basaliza@homemanagementhub.local docs once per admin session
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUser || !isOnline) return;
+    const isAdminViewer = Boolean(activeMember?.isAdmin);
+    const knownAdminEmails = stateRef.current.familyMembers
+      .filter((m) => m.isAdmin || isSystemAdminMember(m))
+      .map((m) => m.email)
+      .filter(Boolean);
+    if (!isAdminViewer && !isFirebaseAdminEmail(firebaseUser.email, knownAdminEmails)) {
+      return;
+    }
+    if (cleanedFirestoreUidRef.current === firebaseUser.uid) {
+      return;
+    }
+    cleanedFirestoreUidRef.current = firebaseUser.uid;
+    void cleanupExtraHouseholdsAndDuplicatesInFirestore(
+      firebaseUser,
+      PRIMARY_HOUSEHOLD_ID,
+      isAdminViewer
+    ).catch(() => {});
+  }, [firebaseAuthReady, firebaseUser, isOnline, activeMember?.isAdmin]);
 
   // Subscribe to Firestore `households/{householdId}/members` collection once Firebase Auth is ready, signed in, and online
   useEffect(() => {
@@ -887,7 +915,9 @@ export default function App() {
               Boolean(remote.isAdmin) !== Boolean(localMember.isAdmin) ||
               remote.email !== localMember.email ||
               (remote.accountLabel ?? '') !== (localMember.accountLabel ?? '') ||
-              (remote.phone ?? '') !== (localMember.phone ?? '')
+              (remote.phone ?? '') !== (localMember.phone ?? '') ||
+              (remote.birthday ?? '') !== (localMember.birthday ?? '') ||
+              (remote.dietaryNotes ?? '') !== (localMember.dietaryNotes ?? '')
             ) {
               changed = true;
               return {
@@ -898,13 +928,11 @@ export default function App() {
                 surname: remote.surname ?? localMember.surname,
                 role: remote.role,
                 email: remote.email,
-                phone: isSysAdmin ? undefined : remote.phone,
-                birthday: isSysAdmin ? undefined : (remote.birthday ?? localMember.birthday),
-                dietaryNotes: isSysAdmin
-                  ? undefined
-                  : (remote.dietaryNotes ?? localMember.dietaryNotes),
+                phone: remote.phone ?? localMember.phone,
+                birthday: remote.birthday ?? localMember.birthday,
+                dietaryNotes: remote.dietaryNotes ?? localMember.dietaryNotes,
                 accountLabel: remote.accountLabel ?? localMember.accountLabel,
-                photoUrl: isSysAdmin ? undefined : localMember.photoUrl,
+                photoUrl: localMember.photoUrl,
                 isAdmin: isSysAdmin ? true : remote.isAdmin,
                 invitationStatus: remote.invitationStatus ?? localMember.invitationStatus,
                 rights: nextRights,
@@ -916,9 +944,12 @@ export default function App() {
           });
 
           for (const remote of cloudMembers) {
+            const isSysAdmin = isSystemAdminMember(remote);
+            if (isSysAdmin && remote.id !== 'mem-admin') {
+              continue;
+            }
             if (!prev.familyMembers.some((m) => m.id === remote.id)) {
               changed = true;
-              const isSysAdmin = isSystemAdminMember(remote);
               mergedMembers.push({
                 id: remote.id,
                 name: remote.name,
@@ -927,9 +958,9 @@ export default function App() {
                 surname: remote.surname,
                 role: remote.role,
                 email: remote.email,
-                phone: isSysAdmin ? undefined : remote.phone,
-                birthday: isSysAdmin ? undefined : remote.birthday,
-                dietaryNotes: isSysAdmin ? undefined : remote.dietaryNotes,
+                phone: remote.phone,
+                birthday: remote.birthday,
+                dietaryNotes: remote.dietaryNotes,
                 accountLabel: remote.accountLabel,
                 isAdmin: isSysAdmin ? true : remote.isAdmin,
                 invitationStatus: remote.invitationStatus,
@@ -941,11 +972,15 @@ export default function App() {
             }
           }
 
+          const dedupedMerged = deduplicateSystemAdminMembers(mergedMembers);
+          if (dedupedMerged.length !== mergedMembers.length) {
+            changed = true;
+          }
           if (!changed) return prev;
           return {
             ...prev,
-            familyMembers: mergedMembers,
-            events: syncMemberBirthdaysToEvents(mergedMembers, prev.events),
+            familyMembers: dedupedMerged,
+            events: syncMemberBirthdaysToEvents(dedupedMerged, prev.events),
           };
         });
       },
@@ -1408,7 +1443,7 @@ export default function App() {
   };
 
   const handleActivateNotificationsForAllMembers = () => {
-    if (!isCurrentUserAdmin || isSysAdmin) return;
+    if (!isCurrentUserAdmin && !isSysAdmin) return;
     const activeDefaults = createDefaultNotificationPrefs();
     setState((prev) => ({
       ...prev,
@@ -2140,26 +2175,23 @@ export default function App() {
     input: Omit<FamilyMember, 'id' | 'createdAt'>,
     options?: { tempPin?: string }
   ): Promise<{ member: FamilyMember; tempPin?: string; inviteLink?: string }> => {
-    if (isSystemAdminMember(activeMember)) {
-      const err = new Error(
-        'System Administrators can only add households and assign household admins. All other household members can only be added by the Household Admin.'
-      );
+    if (!isCurrentUserAdmin && !isSystemAdminMember(activeMember)) {
+      const err = new Error('Only an Admin account can register family members.');
       reportError(err, { category: 'permission', context: 'member-registration' });
       throw err;
     }
-
-    if (!isCurrentUserAdmin) {
-      const err = new Error('Only the Household Admin can register family members.');
-      reportError(err, { category: 'permission', context: 'member-registration' });
-      throw err;
-    }
-
-    const isSystemAdminInput = input.role === 'System Administrator';
-    if (isSystemAdminInput) {
+    const normalizedInputEmail = input.email.trim().toLowerCase();
+    if (
+      input.role === 'System Administrator' ||
+      normalizedInputEmail === 'innocent.basaliza@homemanagementhub.local' ||
+      normalizedInputEmail === 'admin@homemanagementhub.local' ||
+      normalizedInputEmail === 'admin@homemanagementhub.com' ||
+      normalizedInputEmail === 'homemanagement-hub.com'
+    ) {
       const err = new Error(
-        'Household Admins can only add household members (Head of Household, Parent, Child, Relative, or Household Staff).'
+        'Only one System Administrator account (innocent.basaliza@homemanagementhub.local) is allowed.'
       );
-      reportError(err, { category: 'permission', context: 'member-registration' });
+      reportError(err, { category: 'validation', context: 'member-registration' });
       throw err;
     }
     if (input.isAdmin) {
@@ -2204,29 +2236,22 @@ export default function App() {
     }
     const appUrl = getAppBaseUrl();
 
-    const autoEmail =
-      !isSystemAdminInput && !isRegisteredEmail(input.email)
-        ? generateMemberEmail(
-            input.firstName || input.name.split(/\s+/)[0] || '',
-            input.middleName,
-            input.surname
-          )
-        : '';
+    const autoEmail = !isRegisteredEmail(input.email)
+      ? generateMemberEmail(
+          input.firstName || input.name.split(/\s+/)[0] || '',
+          input.middleName,
+          input.surname
+        )
+      : '';
     const resolvedMemberEmail =
       isRegisteredEmail(input.email) ? input.email.trim().toLowerCase() : autoEmail || '—';
 
     const finalMember: FamilyMember = {
       ...input,
       email: resolvedMemberEmail,
-      ...(isSystemAdminInput
+      ...(input.isAdmin
         ? {
-            role: 'System Administrator' as const,
-            isAdmin: true,
-            phone: undefined,
-            birthday: undefined,
-            dietaryNotes: undefined,
-            accountLabel: input.accountLabel?.trim() || undefined,
-            photoUrl: undefined,
+            rights: getDefaultMemberRights('System Administrator', true, false),
           }
         : {}),
       id: memberId,
@@ -2272,8 +2297,8 @@ export default function App() {
   const handleGenerateTempPin = async (
     memberId: string
   ): Promise<{ tempPin: string; inviteLink: string }> => {
-    if (!isCurrentUserAdmin || isSystemAdminMember(activeMember)) {
-      const err = new Error('Only the Household Admin can generate temporary PINs for household members.');
+    if (!isCurrentUserAdmin && !isSystemAdminMember(activeMember)) {
+      const err = new Error('Only an Admin account can generate temporary PINs for household members.');
       reportError(err, { category: 'permission', context: 'member-registration' });
       throw err;
     }
@@ -2348,16 +2373,7 @@ export default function App() {
       return;
     }
     const existingMember = state.familyMembers.find((m) => m.id === id);
-    if (isSystemAdminMember(activeMember)) {
-      const isTargetAssignedAdmin = Boolean(existingMember?.isAdmin) && !isSystemAdminMember(existingMember);
-      if (!isTargetAssignedAdmin || patch.rights !== undefined) {
-        reportError(
-          'System Administrators can only assign or update the Household Admin, not household members or member rights.',
-          { category: 'permission', context: 'household-record' }
-        );
-        return;
-      }
-    }
+
     if (!isSystemAdminMember(activeMember) && isSystemAdminMember(existingMember)) {
       reportError(
         'Household Admins cannot modify the System Administrator account.',
@@ -2367,6 +2383,20 @@ export default function App() {
     }
     const nextRole = patch.role ?? existingMember?.role ?? 'Relative';
     const nextIsAdmin = patch.isAdmin ?? existingMember?.isAdmin ?? false;
+    const patchEmailLower = (patch.email ?? '').trim().toLowerCase();
+    if (
+      id !== 'mem-admin' &&
+      (nextRole === 'System Administrator' ||
+        patchEmailLower === 'innocent.basaliza@homemanagementhub.local' ||
+        patchEmailLower === 'admin@homemanagementhub.local' ||
+        patchEmailLower === 'admin@homemanagementhub.com')
+    ) {
+      reportError(
+        'Only one System Administrator account (innocent.basaliza@homemanagementhub.local) is allowed.',
+        { category: 'validation', context: 'household-record' }
+      );
+      return;
+    }
     const isSystemAdminTarget = isSystemAdminMember({
       id,
       role: nextRole,
@@ -2404,11 +2434,7 @@ export default function App() {
           ...patch,
           role: 'System Administrator',
           isAdmin: true,
-          phone: undefined,
-          birthday: undefined,
-          dietaryNotes: undefined,
           accountLabel: resolvedAdminLabel,
-          photoUrl: undefined,
         }
       : patch;
     const resolvedUpdatePatch: Partial<FamilyMember> = { ...sanitizedPatch };
@@ -2457,15 +2483,7 @@ export default function App() {
   };
 
   const handleDeleteMember = (id: string) => {
-    if (isSystemAdminMember(activeMember)) {
-      reportError(
-        'System Administrators can only manage household workspaces and assigned admins. Regular members can only be removed by the Household Admin.',
-        { category: 'permission', context: 'household-record' }
-      );
-      return;
-    }
-
-    if (!isCurrentUserAdmin) {
+    if (!isCurrentUserAdmin && !isSystemAdminMember(activeMember)) {
       reportError('Only an Admin account can remove a family member from the directory.', {
         category: 'permission',
         context: 'household-record',
@@ -2480,16 +2498,16 @@ export default function App() {
       });
       return;
     }
-    const householdAdminCount = state.familyMembers.filter(
-      (m) => Boolean(m.isAdmin) && !isSystemAdminMember(m)
+    const totalAdminCount = state.familyMembers.filter(
+      (m) => Boolean(m.isAdmin) || isSystemAdminMember(m)
     ).length;
     if (
       targetMember &&
       Boolean(targetMember.isAdmin) &&
       !isSystemAdminMember(targetMember) &&
-      householdAdminCount <= 1
+      totalAdminCount <= 1
     ) {
-      reportError('A household must retain at least one Household Admin.', {
+      reportError('A household must retain at least one Admin account.', {
         category: 'permission',
         context: 'household-record',
       });
@@ -2583,27 +2601,17 @@ export default function App() {
     >
   ) => {
     if (!activeMember) return;
-    const isSystemAdminSelf = isSystemAdminMember(activeMember);
-    const safePatch = isSystemAdminSelf
-      ? {
-          name: patch.name ?? activeMember.name,
-          firstName: patch.firstName,
-          middleName: patch.middleName,
-          surname: patch.surname,
-          email: patch.email ?? activeMember.email,
-          phone: undefined,
-          birthday: undefined,
-          dietaryNotes: undefined,
-          photoUrl: undefined,
-        }
-      : patch;
+    const updatedOwnMember: FamilyMember = {
+      ...activeMember,
+      ...patch,
+    };
     setMultiStore((prev) => {
       const nextHouseholds = { ...prev.households };
       let updated = false;
       for (const [hhId, ws] of Object.entries(prev.households)) {
         if (ws.state.familyMembers.some((m) => m.id === activeMember.id)) {
           const nextMembers = ws.state.familyMembers.map((m) =>
-            m.id === activeMember.id ? { ...m, ...safePatch } : m
+            m.id === activeMember.id ? { ...m, ...patch } : m
           );
           nextHouseholds[hhId] = {
             ...ws,
@@ -2619,6 +2627,14 @@ export default function App() {
       }
       return updated ? { ...prev, households: nextHouseholds } : prev;
     });
+    if (auth.currentUser && (isCurrentUserAdmin || isSystemAdminMember(activeMember))) {
+      void syncMemberToFirestore(updatedOwnMember, activeHouseholdId, {
+        householdName: state.preferences.householdName,
+        currency: state.preferences.currency,
+      }).catch((err) => {
+        reportError(err, { context: 'household-record' });
+      });
+    }
   };
 
   const handleUpdateOwnPin = async (
@@ -2746,7 +2762,10 @@ export default function App() {
       }
     }
     setAuthenticatedMemberId(memberId);
-    setActiveTab(loggingInAsSysAdmin ? 'admin' : 'overview');
+    if (loggingInAsSysAdmin) {
+      setSettingsSubTab('admin');
+    }
+    setActiveTab('overview');
     if (clearInvite) {
       setPendingInvite(null);
       if (typeof window !== 'undefined' && window.location.search) {
@@ -3146,26 +3165,12 @@ export default function App() {
   );
 
   const mailboxMembers = useMemo(() => {
+    const ownMembers = state.familyMembers.filter((m) => !isSystemAdminMember(m));
     if (isSysAdmin) {
-      // System Admin only communicates with Assigned Household Admins (never sees private members)
-      const adminsList: FamilyMember[] = [];
-      for (const ws of Object.values(multiStore.households)) {
-        const hhAdmin = getHouseholdAssignedAdmin(ws);
-        if (hhAdmin && !isSystemAdminMember(hhAdmin)) {
-          adminsList.push({
-            ...hhAdmin,
-            accountLabel: `${ws.state.preferences.householdName} · Household Admin`,
-          });
-        }
-      }
-      if (activeMember) {
-        adminsList.unshift(activeMember);
-      }
-      return adminsList;
+      return ownMembers;
     }
 
     // Household Admin / Members: strictly same household members + System Administrator
-    const ownMembers = state.familyMembers.filter((m) => !isSystemAdminMember(m));
     if (sysAdminResolution) {
       const sysAdminEntry: FamilyMember = {
         ...sysAdminResolution.member,
@@ -3175,35 +3180,11 @@ export default function App() {
       return [...ownMembers, sysAdminEntry];
     }
     return ownMembers;
-  }, [isSysAdmin, multiStore.households, activeMember, state.familyMembers, sysAdminResolution]);
+  }, [isSysAdmin, state.familyMembers, sysAdminResolution]);
 
   const mailboxMessages = useMemo(() => {
-    if (!isSysAdmin) {
-      return state.messages;
-    }
-    // System Admin sees only messages involving System Administrator across households
-    const sysId = activeMember?.id ?? sysAdminResolution?.member.id ?? 'mem-admin';
-    const aggregated: MailboxMessage[] = [];
-    for (const ws of Object.values(multiStore.households)) {
-      const hhName = ws.state.preferences.householdName;
-      for (const m of ws.state.messages) {
-        const involvesSysAdmin =
-          m.toMemberId === sysId ||
-          m.fromMemberId === sysId ||
-          m.toMemberId === 'mem-admin' ||
-          m.fromMemberId === 'mem-admin' ||
-          m.toMemberId === 'admin';
-        if (involvesSysAdmin) {
-          aggregated.push({
-            ...m,
-            householdId: m.householdId ?? ws.householdId,
-            householdName: m.householdName ?? hhName,
-          });
-        }
-      }
-    }
-    return aggregated.sort((a, b) => b.sentAt.localeCompare(a.sentAt));
-  }, [isSysAdmin, state.messages, activeMember?.id, sysAdminResolution?.member.id, multiStore.households]);
+    return state.messages;
+  }, [state.messages]);
 
   const searchSummary = useMemo(() => {
     const gq = globalSearch.trim().toLowerCase();
@@ -3363,72 +3344,6 @@ export default function App() {
     }
 
     const sysAdminId = sysAdminResolution?.member.id ?? 'mem-admin';
-
-    if (isSysAdmin) {
-      // System Admin can only message an assigned Household Admin (or broadcast to assigned admins)
-      const targetHh = Object.values(multiStoreRef.current.households).find((ws) =>
-        ws.state.familyMembers.some((m) => m.id === input.toMemberId && !isSystemAdminMember(m))
-      );
-      if (input.toMemberId === 'all') {
-        const nowIso = new Date().toISOString();
-        setMultiStore((prev) => {
-          const nextHouseholds = { ...prev.households };
-          for (const [hhId, ws] of Object.entries(prev.households)) {
-            const hhAdmin = getHouseholdAssignedAdmin(ws);
-            if (!hhAdmin || isSystemAdminMember(hhAdmin)) continue;
-            const msg: MailboxMessage = {
-              ...input,
-              id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              householdId: hhId,
-              householdName: ws.state.preferences.householdName,
-              toMemberId: hhAdmin.id,
-              toName: `${hhAdmin.name} (${ws.state.preferences.householdName})`,
-              sentAt: nowIso,
-              read: false,
-              starred: false,
-            };
-            nextHouseholds[hhId] = {
-              ...ws,
-              state: { ...ws.state, messages: [msg, ...ws.state.messages] },
-              updatedAt: nowIso,
-            };
-          }
-          return { ...prev, households: nextHouseholds };
-        });
-        return;
-      }
-
-      if (!targetHh) {
-        reportError('Select a valid assigned Household Admin recipient.', { category: 'validation' });
-        return;
-      }
-
-      const msg: MailboxMessage = {
-        ...input,
-        householdId: targetHh.householdId,
-        householdName: targetHh.state.preferences.householdName,
-        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        sentAt: new Date().toISOString(),
-        read: false,
-        starred: false,
-      };
-      setMultiStore((prev) => {
-        const ws = prev.households[targetHh.householdId];
-        if (!ws) return prev;
-        return {
-          ...prev,
-          households: {
-            ...prev.households,
-            [targetHh.householdId]: {
-              ...ws,
-              state: { ...ws.state, messages: [msg, ...ws.state.messages] },
-              updatedAt: new Date().toISOString(),
-            },
-          },
-        };
-      });
-      return;
-    }
 
     // Non-SysAdmin member: enforce recipient is ONLY own household member, 'all', or System Admin
     const isAllowedRecipient =
@@ -3661,14 +3576,15 @@ export default function App() {
   };
 
   const handleUpdateRequestStatus = (id: string, status: RequestStatus) => {
-    if (status === 'Validated' && !activeMember?.rights?.canValidateRequests) {
+    const isAdmin = Boolean(activeMember?.isAdmin) || isSystemAdminMember(activeMember);
+    if (status === 'Validated' && !activeMember?.rights?.canValidateRequests && !isAdmin) {
       reportError('You do not have the Validate Requests right required to validate this record.', {
         category: 'permission',
         context: 'request',
       });
       return;
     }
-    if (status === 'Approved' && !activeMember?.rights?.canApproveRequests) {
+    if (status === 'Approved' && !activeMember?.rights?.canApproveRequests && !isAdmin) {
       reportError('You do not have the Approve Requests right required to approve this record.', {
         category: 'permission',
         context: 'request',
@@ -3787,10 +3703,13 @@ export default function App() {
   const handleReturnRequestForAmendment = (id: string, reason: string) => {
     const targetReq = state.requests.find((r) => r.id === id);
     if (!targetReq) return;
+    const isAdmin = Boolean(activeMember?.isAdmin) || isSystemAdminMember(activeMember);
     const isMumLevel =
-      targetReq.status === 'Needed' && Boolean(activeMember?.rights?.canValidateRequests);
+      targetReq.status === 'Needed' &&
+      (Boolean(activeMember?.rights?.canValidateRequests) || isAdmin);
     const isDadLevel =
-      targetReq.status === 'Validated' && Boolean(activeMember?.rights?.canApproveRequests);
+      targetReq.status === 'Validated' &&
+      (Boolean(activeMember?.rights?.canApproveRequests) || isAdmin);
     if (!isMumLevel && !isDadLevel) {
       reportError(
         'Only an authorized validator or approver for this stage can return a request for amendment.',
@@ -5186,10 +5105,12 @@ export default function App() {
 
   const handleImportState = (next: HubState) => {
     try {
-      const normalizedMembers = (next.familyMembers ?? []).map((m) => ({
-        ...m,
-        notificationPrefs: m.notificationPrefs ?? createDefaultNotificationPrefs(),
-      }));
+      const normalizedMembers = deduplicateSystemAdminMembers(
+        (next.familyMembers ?? []).map((m) => ({
+          ...m,
+          notificationPrefs: m.notificationPrefs ?? createDefaultNotificationPrefs(),
+        }))
+      );
       const withBirthdays: HubState = {
         ...next,
         familyMembers: normalizedMembers,
@@ -5202,31 +5123,31 @@ export default function App() {
         ),
         preferences: {
           ...next.preferences,
-          householdId: activeHouseholdId,
+          householdId: PRIMARY_HOUSEHOLD_ID,
           colorMode: next.preferences?.colorMode === 'dark' ? 'dark' : 'light',
           emailInvitationRuleEnabled: next.preferences?.emailInvitationRuleEnabled ?? false,
         },
       };
       const synced = syncRecurringCycles(withBirthdays).nextState;
       setMultiStore((prev) => {
-        const targetId =
-          prev.households[prev.activeHouseholdId]?.householdId ??
-          Object.keys(prev.households)[0] ??
-          PRIMARY_HOUSEHOLD_ID;
-        const currentWs = prev.households[targetId];
+        const targetId = PRIMARY_HOUSEHOLD_ID;
+        const currentWs =
+          prev.households[targetId] ??
+          prev.households[prev.activeHouseholdId] ??
+          Object.values(prev.households)[0];
         if (!currentWs) return prev;
-        return ensureSystemAdminInStore({
+        return enforceSingleMainHouseholdStore({
           ...prev,
+          activeHouseholdId: targetId,
           households: {
-            ...prev.households,
             [targetId]: {
               ...currentWs,
-              householdId: activeHouseholdId,
+              householdId: targetId,
               state: {
                 ...synced,
                 preferences: {
                   ...synced.preferences,
-                  householdId: activeHouseholdId,
+                  householdId: targetId,
                 },
               },
               updatedAt: new Date().toISOString(),
@@ -5363,6 +5284,7 @@ export default function App() {
             <OverviewView
               householdName={state.preferences.householdName}
               familyMembers={visibleFamilyMembers}
+              activeMember={activeMember}
               activeMemberId={activeMemberId}
               preferences={state.preferences}
               bills={state.bills}
@@ -5413,7 +5335,7 @@ export default function App() {
 
           {activeTab === 'family' && (
             <FamilyDirectoryView
-              members={visibleFamilyMembers}
+              members={state.familyMembers}
               activeMember={activeMember}
               activeMemberId={activeMemberId}
               householdName={state.preferences.householdName}
@@ -5438,6 +5360,7 @@ export default function App() {
             <MailboxView
               messages={mailboxMessages}
               members={mailboxMembers}
+              activeMember={activeMember}
               activeMemberId={activeMemberId}
               isSysAdmin={isSysAdmin}
               globalSearch={globalSearch}
@@ -5668,41 +5591,40 @@ export default function App() {
                     }
                   : undefined
               }
-            />
-          )}
-
-          {activeTab === 'admin' && (Boolean(activeMember?.isAdmin) || isSysAdmin) && (
-            <AdminDashboard
-              activeMember={activeMember}
-              members={visibleFamilyMembers}
-              households={multiStore.households}
-              activeHouseholdId={activeHouseholdId}
-              isTestEnvironment={isTestEnvironment}
-              onToggleTestEnvironment={isSysAdmin ? handleToggleTestEnvironment : undefined}
-              onSelectHousehold={handleSelectHousehold}
-              onUpdateHousehold={isSysAdmin ? handleUpdateHousehold : undefined}
-              onDeleteHousehold={isSysAdmin ? handleDeleteHousehold : undefined}
-              onAssignHouseholdAdmin={handleAssignHouseholdAdmin}
-              onDeleteHouseholdAdmin={isSysAdmin ? handleDeleteHouseholdAdmin : undefined}
-              onIssueHouseholdAdminCredentials={
-                isSysAdmin ? handleIssueHouseholdAdminCredentials : undefined
+              adminDashboardProps={
+                Boolean(activeMember?.isAdmin) || isSysAdmin
+                  ? {
+                      activeMember,
+                      members: visibleFamilyMembers,
+                      households: multiStore.households,
+                      activeHouseholdId,
+                      isTestEnvironment,
+                      onToggleTestEnvironment: isSysAdmin ? handleToggleTestEnvironment : undefined,
+                      onSelectHousehold: handleSelectHousehold,
+                      onUpdateHousehold: isSysAdmin ? handleUpdateHousehold : undefined,
+                      onDeleteHousehold: isSysAdmin ? handleDeleteHousehold : undefined,
+                      onAssignHouseholdAdmin: handleAssignHouseholdAdmin,
+                      onDeleteHouseholdAdmin: isSysAdmin ? handleDeleteHouseholdAdmin : undefined,
+                      onIssueHouseholdAdminCredentials: isSysAdmin ? handleIssueHouseholdAdminCredentials : undefined,
+                      preferences: state.preferences,
+                      auditLogs: state.auditLogs || [],
+                      colorMode,
+                      householdCount: Object.keys(multiStore.households).length,
+                      onUpdateMember: (updated: FamilyMember) => handleUpdateMember(updated.id, updated),
+                      onAddMember: (memberData: any, options?: any) => handleAddMember(memberData, options),
+                      onDeleteMember: (memberId: string) => {
+                        handleDeleteMember(memberId);
+                      },
+                      onUpdatePreferences: (prefs: Partial<HubPreferences>) => handleUpdatePreferences(prefs as HubPreferences),
+                      onAddAuditLog: handleAddAuditLog,
+                      onClearAuditLogs: handleClearAuditLogs,
+                      onSetMemberPin: handleSetMemberPin,
+                      onPublishCleanProductionState: handlePublishCleanProductionState,
+                      onRegisterHousehold: undefined,
+                      onStartVideoCall: handleStartInAppCall,
+                    }
+                  : undefined
               }
-              preferences={state.preferences}
-              auditLogs={state.auditLogs || []}
-              colorMode={colorMode}
-              householdCount={Object.keys(multiStore.households).length}
-              onUpdateMember={(updated) => handleUpdateMember(updated.id, updated)}
-              onAddMember={(memberData, options) => handleAddMember(memberData, options)}
-              onDeleteMember={(memberId) => {
-                handleDeleteMember(memberId);
-              }}
-              onUpdatePreferences={(prefs) => handleUpdatePreferences(prefs)}
-              onAddAuditLog={handleAddAuditLog}
-              onClearAuditLogs={handleClearAuditLogs}
-              onSetMemberPin={handleSetMemberPin}
-              onPublishCleanProductionState={handlePublishCleanProductionState}
-              onRegisterHousehold={isSysAdmin ? handleRegisterHousehold : undefined}
-              onStartVideoCall={handleStartInAppCall}
             />
           )}
         </main>

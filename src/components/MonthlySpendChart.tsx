@@ -1,8 +1,7 @@
-import { Activity, BarChart2, TrendingDown, TrendingUp } from 'lucide-react';
+import { Activity, BarChart2, Sparkles, TrendingDown, TrendingUp } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   Area,
-  AreaChart,
   Bar,
   CartesianGrid,
   ComposedChart,
@@ -33,9 +32,18 @@ interface MonthDatum {
   billsTotal: number;
   expensesTotal: number;
   totalSpend: number;
+  regressionTotal: number;
+  regressionExpenses: number;
   momDelta: number | null;
   momPct: number | null;
   isCurrentMonth: boolean;
+}
+
+interface LinearRegressionResult {
+  slope: number;
+  intercept: number;
+  rSquared: number;
+  sampleSize: number;
 }
 
 type ChartMode = 'composed' | 'area';
@@ -54,6 +62,63 @@ function formatCompactAxis(value: number, currency: CurrencyCode): string {
   return `${prefix}${value}`;
 }
 
+function computeLinearRegression(points: { x: number; y: number }[]): LinearRegressionResult {
+  const n = points.length;
+  if (n === 0) {
+    return { slope: 0, intercept: 0, rSquared: 0, sampleSize: 0 };
+  }
+  if (n === 1) {
+    return { slope: 0, intercept: points[0].y, rSquared: 0, sampleSize: 1 };
+  }
+
+  let sumX = 0;
+  let sumY = 0;
+  for (const pt of points) {
+    sumX += pt.x;
+    sumY += pt.y;
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+
+  let sxx = 0;
+  let sxy = 0;
+  let syy = 0;
+  for (const pt of points) {
+    const dx = pt.x - meanX;
+    const dy = pt.y - meanY;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    syy += dy * dy;
+  }
+
+  const slope = sxx > 0 ? sxy / sxx : 0;
+  const intercept = meanY - slope * meanX;
+  const rSquared = sxx > 0 && syy > 0 ? Math.min(1, Math.max(0, (sxy * sxy) / (sxx * syy))) : 0;
+
+  return { slope, intercept, rSquared, sampleSize: n };
+}
+
+function fitMonthSeries(values: number[]): LinearRegressionResult {
+  if (values.length === 0) {
+    return { slope: 0, intercept: 0, rSquared: 0, sampleSize: 0 };
+  }
+  // Prefer completed prior months (0..n-2) so partial current-month spending does not bias the EOM forecast downward.
+  const completedPoints = values
+    .slice(0, -1)
+    .map((y, idx) => ({ x: idx, y }));
+  const completedNonZero = completedPoints.filter((pt) => pt.y > 0);
+  if (completedNonZero.length >= 2) {
+    return computeLinearRegression(completedPoints);
+  }
+  const allPoints = values.map((y, idx) => ({ x: idx, y }));
+  const allNonZero = allPoints.filter((pt) => pt.y > 0);
+  if (allNonZero.length >= 2) {
+    return computeLinearRegression(allPoints);
+  }
+  const fallbackVal = allNonZero[0]?.y ?? values[values.length - 1] ?? 0;
+  return { slope: 0, intercept: fallbackVal, rSquared: 0, sampleSize: allNonZero.length };
+}
+
 export function MonthlySpendChart({
   bills,
   expenses,
@@ -68,14 +133,18 @@ export function MonthlySpendChart({
   const [showBillsPending, setShowBillsPending] = useState(true);
   const [showExpenses, setShowExpenses] = useState(true);
   const [showTrendLine, setShowTrendLine] = useState(true);
+  const [showRegressionLine, setShowRegressionLine] = useState(true);
   const [showCapLine, setShowCapLine] = useState(true);
 
   const isDark = colorMode === 'dark';
   const now = new Date();
   const currentMonthKey = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
 
-  const data: MonthDatum[] = useMemo(() => {
-    const rawMonths: Omit<MonthDatum, 'momDelta' | 'momPct'>[] = [];
+  const { data, totalRegression, expensesRegression } = useMemo(() => {
+    const rawMonths: Omit<
+      MonthDatum,
+      'momDelta' | 'momPct' | 'regressionTotal' | 'regressionExpenses'
+    >[] = [];
     for (let i = monthsToShow - 1; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const y = d.getFullYear();
@@ -112,15 +181,44 @@ export function MonthlySpendChart({
       });
     }
 
-    return rawMonths.map((item, idx) => {
+    const totalFit = fitMonthSeries(rawMonths.map((r) => r.totalSpend));
+    const expensesFit = fitMonthSeries(rawMonths.map((r) => r.expensesTotal));
+
+    const enriched: MonthDatum[] = rawMonths.map((item, idx) => {
+      const regressionTotal = Math.max(
+        0,
+        Math.round(totalFit.slope * idx + totalFit.intercept)
+      );
+      const regressionExpenses = Math.max(
+        0,
+        Math.round(expensesFit.slope * idx + expensesFit.intercept)
+      );
       if (idx === 0) {
-        return { ...item, momDelta: null, momPct: null };
+        return {
+          ...item,
+          regressionTotal,
+          regressionExpenses,
+          momDelta: null,
+          momPct: null,
+        };
       }
       const prev = rawMonths[idx - 1].totalSpend;
       const momDelta = item.totalSpend - prev;
       const momPct = prev > 0 ? Math.round((momDelta / prev) * 1000) / 10 : null;
-      return { ...item, momDelta, momPct };
+      return {
+        ...item,
+        regressionTotal,
+        regressionExpenses,
+        momDelta,
+        momPct,
+      };
     });
+
+    return {
+      data: enriched,
+      totalRegression: totalFit,
+      expensesRegression: expensesFit,
+    };
   }, [bills, expenses, monthsToShow, currentMonthKey]);
 
   const activeDatum = useMemo(() => {
@@ -129,6 +227,12 @@ export function MonthlySpendChart({
     }
     return data[data.length - 1];
   }, [data, selectedMonthKey]);
+
+  const currentMonthDatum = data[data.length - 1];
+  const eomTotalForecast = currentMonthDatum?.regressionTotal ?? 0;
+  const eomExpensesForecast = currentMonthDatum?.regressionExpenses ?? 0;
+  const eomVsCapDelta =
+    monthlySpendingCap > 0 ? monthlySpendingCap - eomTotalForecast : null;
 
   const periodStats = useMemo(() => {
     const sumTotal = data.reduce((s, d) => s + d.totalSpend, 0);
@@ -150,14 +254,16 @@ export function MonthlySpendChart({
   const billsPendingFill = isDark ? '#f59e0b' : '#fbbf24';
   const expensesFill = isDark ? '#6366f1' : '#4f46e5';
   const trendStroke = isDark ? '#f8fafc' : '#0f172a';
+  const regressionStroke = isDark ? '#38bdf8' : '#0284c7';
   const capStroke = isDark ? '#f87171' : '#dc2626';
 
   const ensureAtLeastOneComposedSeries = (
     nextPaid: boolean,
     nextPending: boolean,
     nextExp: boolean,
-    nextTrend: boolean
-  ) => nextPaid || nextPending || nextExp || nextTrend;
+    nextTrend: boolean,
+    nextRegression: boolean
+  ) => nextPaid || nextPending || nextExp || nextTrend || nextRegression;
 
   const handleChartClick = (state: {
     activeTooltipIndex?: number | string | null;
@@ -349,6 +455,67 @@ export function MonthlySpendChart({
         </div>
       )}
 
+      {/* Linear Regression End-of-Month Forecast Strip */}
+      {currentMonthDatum && (
+        <div className="mt-3 flex flex-col gap-2.5 rounded-lg border border-sky-200/80 dark:border-sky-900/60 bg-sky-50/50 dark:bg-sky-950/25 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+              <span className="text-[11px] font-semibold text-sky-900 dark:text-sky-200">
+                EOM Regression Forecast ({currentMonthDatum.shortLabel})
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1.5 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">Total Spend:</span>
+              <span className="font-mono tabular-nums font-bold text-sky-800 dark:text-sky-300">
+                {formatMoney(eomTotalForecast, currency)}
+              </span>
+              {eomVsCapDelta !== null && (
+                <span
+                  className={`font-mono tabular-nums text-[11px] font-semibold ${
+                    eomVsCapDelta < 0
+                      ? 'text-red-700 dark:text-red-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  ({eomVsCapDelta < 0 ? '+' : ''}
+                  {formatMoney(Math.abs(eomVsCapDelta), currency)}{' '}
+                  {eomVsCapDelta < 0 ? 'over cap' : 'under cap'})
+                </span>
+              )}
+            </div>
+            <div className="flex items-baseline gap-1.5 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">Expenses Forecast:</span>
+              <span className="font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300">
+                {formatMoney(eomExpensesForecast, currency)}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+            <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+              {totalRegression.slope >= 0 ? (
+                <TrendingUp className="h-3 w-3 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              ) : (
+                <TrendingDown className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              )}
+              <span>
+                Slope: {totalRegression.slope >= 0 ? '+' : '-'}
+                {formatMoney(Math.round(Math.abs(totalRegression.slope)), currency)}/mo
+              </span>
+            </span>
+            {totalRegression.sampleSize >= 2 && (
+              <span
+                className="font-mono tabular-nums text-slate-500 dark:text-slate-400"
+                title={`Ordinary Least Squares fit across ${totalRegression.sampleSize} historical months (expenses slope ${expensesRegression.slope >= 0 ? '+' : '-'}${formatMoney(Math.round(Math.abs(expensesRegression.slope)), currency)}/mo)`}
+              >
+                R² {totalRegression.rSquared.toFixed(2)}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Interactive Series Filter Bar */}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -359,7 +526,15 @@ export function MonthlySpendChart({
                 aria-pressed={showBillsPaid}
                 onClick={() => {
                   const next = !showBillsPaid;
-                  if (ensureAtLeastOneComposedSeries(next, showBillsPending, showExpenses, showTrendLine)) {
+                  if (
+                    ensureAtLeastOneComposedSeries(
+                      next,
+                      showBillsPending,
+                      showExpenses,
+                      showTrendLine,
+                      showRegressionLine
+                    )
+                  ) {
                     setShowBillsPaid(next);
                   }
                 }}
@@ -378,7 +553,15 @@ export function MonthlySpendChart({
                 aria-pressed={showBillsPending}
                 onClick={() => {
                   const next = !showBillsPending;
-                  if (ensureAtLeastOneComposedSeries(showBillsPaid, next, showExpenses, showTrendLine)) {
+                  if (
+                    ensureAtLeastOneComposedSeries(
+                      showBillsPaid,
+                      next,
+                      showExpenses,
+                      showTrendLine,
+                      showRegressionLine
+                    )
+                  ) {
                     setShowBillsPending(next);
                   }
                 }}
@@ -397,7 +580,15 @@ export function MonthlySpendChart({
                 aria-pressed={showExpenses}
                 onClick={() => {
                   const next = !showExpenses;
-                  if (ensureAtLeastOneComposedSeries(showBillsPaid, showBillsPending, next, showTrendLine)) {
+                  if (
+                    ensureAtLeastOneComposedSeries(
+                      showBillsPaid,
+                      showBillsPending,
+                      next,
+                      showTrendLine,
+                      showRegressionLine
+                    )
+                  ) {
                     setShowExpenses(next);
                   }
                 }}
@@ -416,7 +607,15 @@ export function MonthlySpendChart({
                 aria-pressed={showTrendLine}
                 onClick={() => {
                   const next = !showTrendLine;
-                  if (ensureAtLeastOneComposedSeries(showBillsPaid, showBillsPending, showExpenses, next)) {
+                  if (
+                    ensureAtLeastOneComposedSeries(
+                      showBillsPaid,
+                      showBillsPending,
+                      showExpenses,
+                      next,
+                      showRegressionLine
+                    )
+                  ) {
                     setShowTrendLine(next);
                   }
                 }}
@@ -442,6 +641,38 @@ export function MonthlySpendChart({
               </span>
             </>
           )}
+
+          <button
+            type="button"
+            aria-pressed={showRegressionLine}
+            onClick={() => {
+              const next = !showRegressionLine;
+              if (
+                chartMode === 'area' ||
+                ensureAtLeastOneComposedSeries(
+                  showBillsPaid,
+                  showBillsPending,
+                  showExpenses,
+                  showTrendLine,
+                  next
+                )
+              ) {
+                setShowRegressionLine(next);
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+              showRegressionLine
+                ? 'border-sky-300 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200'
+                : 'border-transparent bg-slate-100 dark:bg-slate-800/40 text-slate-400 dark:text-slate-500 line-through'
+            }`}
+          >
+            <span
+              className="h-0.5 w-3 border-t-2 border-dashed shrink-0"
+              style={{ borderColor: regressionStroke }}
+              aria-hidden="true"
+            />
+            <span>EOM Regression</span>
+          </button>
 
           {monthlySpendingCap > 0 && (
             <button
@@ -547,6 +778,28 @@ export function MonthlySpendChart({
                             {formatMoney(row.totalSpend, currency)}
                           </span>
                         </div>
+                        {showRegressionLine && (
+                          <>
+                            <div className="flex items-center justify-between gap-4 text-[11px]">
+                              <span className="text-sky-700 dark:text-sky-300 font-medium">
+                                {row.isCurrentMonth ? 'EOM Regression Forecast:' : 'Regression Fit:'}
+                              </span>
+                              <span className="font-mono tabular-nums font-semibold text-sky-700 dark:text-sky-300">
+                                {formatMoney(row.regressionTotal, currency)}
+                              </span>
+                            </div>
+                            {row.isCurrentMonth && (
+                              <div className="flex items-center justify-between gap-4 text-[11px]">
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  EOM Expenses Forecast:
+                                </span>
+                                <span className="font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300">
+                                  {formatMoney(row.regressionExpenses, currency)}
+                                </span>
+                              </div>
+                            )}
+                          </>
+                        )}
                         {capVariance !== null && (
                           <div className="flex items-center justify-between gap-4 text-[11px]">
                             <span className="text-slate-500 dark:text-slate-400">
@@ -626,9 +879,48 @@ export function MonthlySpendChart({
                   activeDot={{ r: 5.5, fill: billsPaidFill, stroke: trendStroke, strokeWidth: 2 }}
                 />
               )}
+              {showRegressionLine && (
+                <Line
+                  type="linear"
+                  dataKey="regressionTotal"
+                  name="EOM Regression Forecast"
+                  stroke={regressionStroke}
+                  strokeWidth={2.2}
+                  strokeDasharray="6 4"
+                  dot={(dotProps) => {
+                    const cx = typeof dotProps.cx === 'number' ? dotProps.cx : 0;
+                    const cy = typeof dotProps.cy === 'number' ? dotProps.cy : 0;
+                    const datum = dotProps.payload as MonthDatum | undefined;
+                    if (!datum) return <g key={dotProps.key} />;
+                    if (datum.isCurrentMonth) {
+                      return (
+                        <circle
+                          key={dotProps.key}
+                          cx={cx}
+                          cy={cy}
+                          r={5.5}
+                          fill={regressionStroke}
+                          stroke={isDark ? '#0f172a' : '#ffffff'}
+                          strokeWidth={2}
+                        />
+                      );
+                    }
+                    return (
+                      <circle
+                        key={dotProps.key}
+                        cx={cx}
+                        cy={cy}
+                        r={2.5}
+                        fill={regressionStroke}
+                      />
+                    );
+                  }}
+                  activeDot={{ r: 6, fill: regressionStroke, stroke: isDark ? '#0f172a' : '#ffffff', strokeWidth: 2 }}
+                />
+              )}
             </ComposedChart>
           ) : (
-            <AreaChart
+            <ComposedChart
               data={data}
               margin={{ top: 14, right: 16, left: 4, bottom: 8 }}
               onClick={handleChartClick}
@@ -709,6 +1001,28 @@ export function MonthlySpendChart({
                             {formatMoney(row.expensesTotal, currency)}
                           </span>
                         </div>
+                        {showRegressionLine && (
+                          <>
+                            <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-1.5 text-[11px] dark:border-slate-800">
+                              <span className="text-sky-700 dark:text-sky-300 font-medium">
+                                {row.isCurrentMonth ? 'EOM Regression Forecast:' : 'Regression Fit:'}
+                              </span>
+                              <span className="font-mono tabular-nums font-semibold text-sky-700 dark:text-sky-300">
+                                {formatMoney(row.regressionTotal, currency)}
+                              </span>
+                            </div>
+                            {row.isCurrentMonth && (
+                              <div className="flex items-center justify-between gap-4 text-[11px]">
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  EOM Expenses Forecast:
+                                </span>
+                                <span className="font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300">
+                                  {formatMoney(row.regressionExpenses, currency)}
+                                </span>
+                              </div>
+                            )}
+                          </>
+                        )}
                         {capVariance !== null && (
                           <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-1.5 text-[11px] dark:border-slate-800">
                             <span className="text-slate-500 dark:text-slate-400">
@@ -765,7 +1079,46 @@ export function MonthlySpendChart({
                 fill="url(#expensesAreaFill)"
                 activeDot={{ r: 4 }}
               />
-            </AreaChart>
+              {showRegressionLine && (
+                <Line
+                  type="linear"
+                  dataKey="regressionTotal"
+                  name="EOM Regression Forecast"
+                  stroke={regressionStroke}
+                  strokeWidth={2.2}
+                  strokeDasharray="6 4"
+                  dot={(dotProps) => {
+                    const cx = typeof dotProps.cx === 'number' ? dotProps.cx : 0;
+                    const cy = typeof dotProps.cy === 'number' ? dotProps.cy : 0;
+                    const datum = dotProps.payload as MonthDatum | undefined;
+                    if (!datum) return <g key={dotProps.key} />;
+                    if (datum.isCurrentMonth) {
+                      return (
+                        <circle
+                          key={dotProps.key}
+                          cx={cx}
+                          cy={cy}
+                          r={5.5}
+                          fill={regressionStroke}
+                          stroke={isDark ? '#0f172a' : '#ffffff'}
+                          strokeWidth={2}
+                        />
+                      );
+                    }
+                    return (
+                      <circle
+                        key={dotProps.key}
+                        cx={cx}
+                        cy={cy}
+                        r={2.5}
+                        fill={regressionStroke}
+                      />
+                    );
+                  }}
+                  activeDot={{ r: 6, fill: regressionStroke, stroke: isDark ? '#0f172a' : '#ffffff', strokeWidth: 2 }}
+                />
+              )}
+            </ComposedChart>
           )}
         </ResponsiveContainer>
       </div>

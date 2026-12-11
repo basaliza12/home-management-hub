@@ -23,6 +23,7 @@ import {
   ShoppingItem,
   TaskPriority,
 } from '../types/hub';
+import { isSystemAdminMember } from './auth';
 import { createSeedDeviceSyncs } from './deviceSync';
 import { createDefaultNotificationPrefs } from './notifications';
 
@@ -265,6 +266,108 @@ export function forceTriggerRecurringCycles(
   };
 }
 
+export function deduplicateSystemAdminMembers(members: FamilyMember[]): FamilyMember[] {
+  const sysAdminMatches: FamilyMember[] = [];
+  const regularMembers: FamilyMember[] = [];
+
+  for (const m of members) {
+    const emailLower = (m.email ?? '').trim().toLowerCase();
+    const isSysAdminAccount =
+      isSystemAdminMember(m) ||
+      emailLower === 'innocent.basaliza@homemanagementhub.local' ||
+      emailLower === 'admin@homemanagementhub.local' ||
+      emailLower === 'admin@homemanagementhub.com' ||
+      emailLower === 'homemanagement-hub.com';
+
+    if (isSysAdminAccount) {
+      sysAdminMatches.push(m);
+    } else {
+      regularMembers.push(m);
+    }
+  }
+
+  if (sysAdminMatches.length === 0) {
+    return regularMembers;
+  }
+
+  const sorted = [...sysAdminMatches].sort((a, b) => {
+    const aScore =
+      (a.pinHash ? (!a.mustChangePin ? 4 : 2) : 0) +
+      (a.id === 'mem-admin' ? 1 : 0);
+    const bScore =
+      (b.pinHash ? (!b.mustChangePin ? 4 : 2) : 0) +
+      (b.id === 'mem-admin' ? 1 : 0);
+    return bScore - aScore;
+  });
+
+  const best = sorted[0];
+  const withPin = sorted.find((m) => Boolean(m.pinHash && m.pinSalt));
+  const withLabel = sorted.find((m) => Boolean(m.accountLabel && m.accountLabel.trim()));
+  const withNotif = sorted.find((m) => Boolean(m.notificationPrefs));
+  const withFirstName = sorted.find((m) => Boolean(m.firstName && m.firstName.trim()));
+  const withMiddleName = sorted.find((m) => Boolean(m.middleName && m.middleName.trim()));
+  const withSurname = sorted.find((m) => Boolean(m.surname && m.surname.trim()));
+  const withPhone = sorted.find((m) => Boolean(m.phone && m.phone.trim() && m.phone !== '—'));
+  const withPhoto = sorted.find((m) => Boolean(m.photoUrl && m.photoUrl.trim()));
+  const withBirthday = sorted.find((m) => Boolean(m.birthday && m.birthday.trim()));
+  const withDietary = sorted.find((m) => Boolean(m.dietaryNotes && m.dietaryNotes.trim()));
+  const rawBestEmail = best.email?.trim() ?? '';
+  const bestEmailLower = rawBestEmail.toLowerCase();
+  const resolvedAdminEmail =
+    !rawBestEmail ||
+    rawBestEmail === '—' ||
+    bestEmailLower === 'admin@homemanagementhub.local' ||
+    bestEmailLower === 'admin@homemanagementhub.com' ||
+    bestEmailLower === 'homemanagement-hub.com'
+      ? 'innocent.basaliza@homemanagementhub.local'
+      : rawBestEmail;
+  const earliestCreatedAt = sorted
+    .map((m) => m.createdAt)
+    .filter(Boolean)
+    .sort()[0];
+
+  const retainedAdmin: FamilyMember = {
+    id: 'mem-admin',
+    name: best.name?.trim() || 'System Administrator',
+    firstName: best.firstName?.trim() || withFirstName?.firstName?.trim() || undefined,
+    middleName: best.middleName?.trim() || withMiddleName?.middleName?.trim() || undefined,
+    surname: best.surname?.trim() || withSurname?.surname?.trim() || undefined,
+    role: 'System Administrator',
+    email: resolvedAdminEmail,
+    phone: best.phone?.trim() || withPhone?.phone?.trim() || undefined,
+    photoUrl: best.photoUrl || withPhoto?.photoUrl || undefined,
+    birthday: best.birthday?.trim() || withBirthday?.birthday?.trim() || undefined,
+    dietaryNotes: best.dietaryNotes?.trim() || withDietary?.dietaryNotes?.trim() || undefined,
+    accountLabel: withLabel?.accountLabel?.trim() || 'sysadmin',
+    isAdmin: true,
+    rights: getDefaultMemberRights('System Administrator', true, false),
+    notificationPrefs:
+      withNotif?.notificationPrefs ?? createDefaultNotificationPrefs(),
+    pinHash: best.pinHash ?? withPin?.pinHash,
+    pinSalt: best.pinSalt ?? withPin?.pinSalt,
+    mustChangePin:
+      best.pinHash !== undefined
+        ? best.mustChangePin
+        : withPin
+        ? withPin.mustChangePin
+        : best.mustChangePin ?? true,
+    tempPinIssuedAt: best.tempPinIssuedAt ?? withPin?.tempPinIssuedAt,
+    invitationToken: best.invitationToken,
+    invitationStatus: best.invitationStatus,
+    invitedAt: best.invitedAt,
+    createdAt: earliestCreatedAt || best.createdAt || new Date().toISOString(),
+    isOnline: sorted.some((m) => m.isOnline === true) ? true : best.isOnline,
+    lastSeenAt:
+      sorted
+        .map((m) => m.lastSeenAt)
+        .filter((v): v is string => Boolean(v && v.trim()))
+        .sort()
+        .pop() ?? undefined,
+  };
+
+  return [retainedAdmin, ...regularMembers];
+}
+
 export function normalizeHubState(
   parsed: Partial<HubState>,
   fallbackHouseholdId = PRIMARY_HOUSEHOLD_ID
@@ -286,7 +389,7 @@ export function normalizeHubState(
       ? parsed.familyMembers
       : defaults.familyMembers;
 
-  const familyMembers: FamilyMember[] = rawMembers.map((rawMember) => {
+  const rawNormalizedMembers: FamilyMember[] = rawMembers.map((rawMember) => {
     const m = rawMember as FamilyMember & {
       defaultBillSplitPct?: unknown;
       isContributor?: unknown;
@@ -297,9 +400,8 @@ export function normalizeHubState(
       !isHouseholdAdminId &&
       (m.id === 'mem-admin' ||
         m.id.startsWith('mem-admin-') ||
-        emailLower === 'admin@homemanagementhub.com' ||
+        emailLower === 'innocent.basaliza@homemanagementhub.local' ||
         emailLower === 'homemanagement-hub.com' ||
-        emailLower === 'admin@homemanagementhub.local' ||
         m.role === 'System Administrator');
     const isHouseholdAdminAccount =
       isHouseholdAdminId || (Boolean(m.isAdmin) && !isPrimaryAdmin);
@@ -321,11 +423,27 @@ export function normalizeHubState(
       : defaultNotifPrefs;
 
     if (isSysAdmin) {
+      const trimmedEmail = m.email?.trim() ?? '';
+      const sysEmailLower = trimmedEmail.toLowerCase();
       return {
         id: m.id,
         name: m.name?.trim() || 'System Administrator',
+        firstName: m.firstName,
+        middleName: m.middleName,
+        surname: m.surname,
         role: 'System Administrator',
-        email: m.email?.trim() || 'admin@homemanagementhub.local',
+        email:
+          !trimmedEmail ||
+          trimmedEmail === '—' ||
+          sysEmailLower === 'admin@homemanagementhub.local' ||
+          sysEmailLower === 'admin@homemanagementhub.com' ||
+          sysEmailLower === 'homemanagement-hub.com'
+            ? 'innocent.basaliza@homemanagementhub.local'
+            : trimmedEmail,
+        phone: m.phone,
+        photoUrl: m.photoUrl,
+        birthday: m.birthday,
+        dietaryNotes: m.dietaryNotes,
         accountLabel: m.accountLabel?.trim() || 'sysadmin',
         isAdmin: true,
         rights: getDefaultMemberRights('System Administrator', true, false),
@@ -369,13 +487,15 @@ export function normalizeHubState(
         dietaryNotes: m.dietaryNotes,
         isAdmin: resolvedAdmin,
         accountLabel,
-        rights: {
-          ...defaultRights,
-          ...(m.rights ?? {}),
-          canValidateRequests:
-            m.rights?.canValidateRequests ?? defaultRights.canValidateRequests,
-          canValidateMeals: m.rights?.canValidateMeals ?? defaultRights.canValidateMeals,
-        },
+        rights: resolvedAdmin
+          ? getDefaultMemberRights('System Administrator', true, false)
+          : {
+              ...defaultRights,
+              ...(m.rights ?? {}),
+              canValidateRequests:
+                m.rights?.canValidateRequests ?? defaultRights.canValidateRequests,
+              canValidateMeals: m.rights?.canValidateMeals ?? defaultRights.canValidateMeals,
+            },
         notificationPrefs: normalizedPrefs,
         pinHash: m.pinHash,
         pinSalt: m.pinSalt,
@@ -393,6 +513,8 @@ export function normalizeHubState(
       };
       return cleanMember;
     });
+
+    const familyMembers: FamilyMember[] = deduplicateSystemAdminMembers(rawNormalizedMembers);
 
     const recurringRules = Array.isArray(parsed.recurringRules)
       ? parsed.recurringRules
