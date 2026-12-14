@@ -17,6 +17,7 @@ import { CategoryBudgetProgressBar } from './CategoryBudgetProgressBar';
 import { CategorySpendingD3Chart } from './CategorySpendingD3Chart';
 import { EndOfMonthSpendingPrediction } from './EndOfMonthSpendingPrediction';
 import { ExportFormatButton } from './ExportFormatButton';
+import { MonthlyCategorySpendingChart } from './MonthlyCategorySpendingChart';
 import { MonthlySpendChart } from './MonthlySpendChart';
 
 interface FinancesAnalyticsViewProps {
@@ -260,6 +261,14 @@ export function FinancesAnalyticsView({
         expenses={expenses}
         currency={currency}
         monthlySpendingCap={monthlySpendingCap}
+      />
+
+      {/* Monthly Category Spending Visual Chart (Recharts) */}
+      <MonthlyCategorySpendingChart
+        bills={bills}
+        expenses={expenses}
+        currency={currency}
+        colorMode={colorMode}
       />
 
       {/* Monthly Spend Trend Chart Component (Recharts) */}

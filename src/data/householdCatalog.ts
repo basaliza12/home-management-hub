@@ -27,6 +27,9 @@ import {
   ShoppingItem,
   SocialPost,
   PrayerRequest,
+  SaccoDepositEntry,
+  SaccoSavingsGoal,
+  SaccoLoanEntry,
 } from '../types/hub';
 import { createSeedDeviceSyncs } from '../utils/deviceSync';
 import { createDefaultNotificationPrefs } from '../utils/notifications';
@@ -2024,7 +2027,9 @@ export function createSeedState(now = new Date()): HubState {
   const familyMembers: FamilyMember[] = [
     {
       id: 'mem-admin',
-      name: 'System Administrator',
+      name: 'Innocent Basaliza',
+      firstName: 'Innocent',
+      surname: 'Basaliza',
       role: 'System Administrator',
       email: 'innocent.basaliza@homemanagementhub.local',
       accountLabel: 'sysadmin',
@@ -2919,6 +2924,127 @@ export function createSeedState(now = new Date()): HubState {
     },
   ];
 
+  const saccoDeposits: SaccoDepositEntry[] = [
+    {
+      id: 'sac-dep-1',
+      memberId: 'mem-1',
+      memberName: 'Head of Household',
+      amount: 50000,
+      date: addDaysStr(now, -14),
+      weekNumber: 48,
+      tierLabel: 'Tier 6: UGX 50,000 (Diamond)',
+      paymentMethod: 'Mobile Money',
+      reference: 'MM261203A',
+      proofs: [
+        {
+          id: 'pop-1',
+          fileName: 'MTN_MM_Receipt_Week48.png',
+          mimeType: 'image/png',
+          dataUrl: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150"><rect width="300" height="150" fill="%23f0fdf4"/><text x="20" y="40" font-family="sans-serif" font-weight="bold" fill="%23166534">MTN Mobile Money Receipt</text><text x="20" y="70" font-family="sans-serif" font-size="12" fill="%2315803d">Txn: MM261203A</text><text x="20" y="95" font-family="sans-serif" font-size="12" fill="%2315803d">Paid: UGX 50,000 to Sacco Pool</text><text x="20" y="120" font-family="sans-serif" font-size="11" fill="%2316a34a">Status: Confirmed Success</text></svg>',
+          uploadedBy: 'Head of Household',
+          uploadedAt: addDaysStr(now, -14) + 'T08:30:00',
+          note: 'Week 48 Diamond Saver deposit verification',
+        },
+      ],
+      notes: 'Weekly Tier 6 contribution with POP attached',
+      status: 'Approved',
+      verifiedBy: 'Grace Okello (Sacco Treasurer)',
+      createdAt: addDaysStr(now, -14) + 'T08:30:00',
+    },
+    {
+      id: 'sac-dep-2',
+      memberId: 'mem-2',
+      memberName: 'Grace Okello',
+      amount: 40000,
+      date: addDaysStr(now, -7),
+      weekNumber: 49,
+      tierLabel: 'Tier 5: UGX 40,000 (Platinum)',
+      paymentMethod: 'Bank Transfer',
+      reference: 'TXN998124',
+      proofs: [
+        {
+          id: 'pop-2',
+          fileName: 'Bank_Transfer_Slip_Week49.png',
+          mimeType: 'image/png',
+          dataUrl: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150"><rect width="300" height="150" fill="%23eff6ff"/><text x="20" y="40" font-family="sans-serif" font-weight="bold" fill="%231e40af">Bank Transfer Slip</text><text x="20" y="70" font-family="sans-serif" font-size="12" fill="%231d4ed8">Ref: TXN998124</text><text x="20" y="95" font-family="sans-serif" font-size="12" fill="%231d4ed8">Paid: UGX 40,000 to Sacco</text><text x="20" y="120" font-family="sans-serif" font-size="11" fill="%232563eb">Status: Cleared</text></svg>',
+          uploadedBy: 'Grace Okello',
+          uploadedAt: addDaysStr(now, -7) + 'T10:15:00',
+          note: 'Week 49 Platinum deposit slip',
+        },
+      ],
+      notes: 'Weekly savings contribution with POP attached',
+      status: 'Approved',
+      verifiedBy: 'Head of Household (Sacco Chairman)',
+      createdAt: addDaysStr(now, -7) + 'T10:15:00',
+    },
+    {
+      id: 'sac-dep-3',
+      memberId: 'mem-3',
+      memberName: 'Daniel Okello',
+      amount: 20000,
+      date: addDaysStr(now, -2),
+      weekNumber: 50,
+      tierLabel: 'Tier 3: UGX 20,000 (Silver)',
+      paymentMethod: 'Mobile Money',
+      reference: 'MM261210B',
+      proofs: [
+        {
+          id: 'pop-3',
+          fileName: 'Airtel_Money_Week50.png',
+          mimeType: 'image/png',
+          dataUrl: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150"><rect width="300" height="150" fill="%23fff1f2"/><text x="20" y="40" font-family="sans-serif" font-weight="bold" fill="%239f1239">Airtel Money POP</text><text x="20" y="70" font-family="sans-serif" font-size="12" fill="%23be123c">ID: MM261210B</text><text x="20" y="95" font-family="sans-serif" font-size="12" fill="%23be123c">Amount: UGX 20,000</text><text x="20" y="120" font-family="sans-serif" font-size="11" fill="%23e11d48">Status: Success</text></svg>',
+          uploadedBy: 'Daniel Okello',
+          uploadedAt: addDaysStr(now, -2) + 'T14:20:00',
+          note: 'Week 50 Silver Saver proof',
+        },
+      ],
+      notes: 'Weekly savings deposit with POP attached',
+      status: 'Approved',
+      verifiedBy: 'Grace Okello (Sacco Treasurer)',
+      createdAt: addDaysStr(now, -2) + 'T14:20:00',
+    },
+  ];
+
+  const saccoGoals: SaccoSavingsGoal[] = [
+    {
+      id: 'sac-goal-1',
+      title: 'Solar Power Inverter & Battery',
+      targetAmount: 1800000,
+      currentAmount: 650000,
+      deadline: addDaysStr(now, 45),
+      description: 'Reliable backup power for family study and home office.',
+      createdBy: 'Head of Household',
+      createdAt: isoNow,
+    },
+    {
+      id: 'sac-goal-2',
+      title: 'Emergency Medical Reserve Fund',
+      targetAmount: 2500000,
+      currentAmount: 1200000,
+      deadline: addDaysStr(now, 90),
+      description: 'Dedicated family health safety buffer.',
+      createdBy: 'Grace Okello',
+      createdAt: isoNow,
+    },
+  ];
+
+  const saccoLoans: SaccoLoanEntry[] = [
+    {
+      id: 'sac-loan-1',
+      memberId: 'mem-2',
+      memberName: 'Grace Okello',
+      memberRole: 'Parent',
+      amountRequested: 300000,
+      amountRepaid: 0,
+      purpose: 'Term 1 School Fees Advance',
+      interestRate: 0,
+      status: 'Disbursed',
+      requiredApproverRole: 'Sacco Chairman (Dad)',
+      approvedBy: 'Head of Household',
+      createdAt: addDaysStr(now, -15),
+    },
+  ];
+
   return {
     familyMembers,
     announcements,
@@ -2939,6 +3065,9 @@ export function createSeedState(now = new Date()): HubState {
     inventory,
     socialPosts,
     prayerRequests,
+    saccoDeposits,
+    saccoGoals,
+    saccoLoans,
     preferences: {
       currency: 'UGX',
       householdName: 'Basaliza Hub',
@@ -3061,10 +3190,19 @@ export function purgeMockDataForDeployment(current?: HubState, now = new Date())
   const sanitizedAdmins: FamilyMember[] = [
     {
       id: 'mem-admin',
-      name: primarySource.name?.trim() || 'System Administrator',
-      firstName: primarySource.firstName,
+      name:
+        !primarySource.name?.trim() || primarySource.name.trim() === 'System Administrator'
+          ? 'Innocent Basaliza'
+          : primarySource.name.trim(),
+      firstName:
+        primarySource.firstName?.trim() && primarySource.firstName.trim() !== 'System'
+          ? primarySource.firstName.trim()
+          : 'Innocent',
       middleName: primarySource.middleName,
-      surname: primarySource.surname,
+      surname:
+        primarySource.surname?.trim() && primarySource.surname.trim() !== 'Administrator'
+          ? primarySource.surname.trim()
+          : 'Basaliza',
       role: 'System Administrator',
       email:
         primarySource.email?.trim() &&

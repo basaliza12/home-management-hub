@@ -1,0 +1,3311 @@
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  BookOpen,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Coins,
+  CreditCard,
+  Download,
+  Eye,
+  FileCheck,
+  FileText,
+  History,
+  LayoutGrid,
+  Paperclip,
+  PiggyBank,
+  Plus,
+  Printer,
+  Scale,
+  Search,
+  ShieldCheck,
+  Target,
+  Upload,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { isDadMember, isMumMember } from '../data/householdCatalog';
+import {
+  CurrencyCode,
+  FamilyMember,
+  ProofAttachment,
+  SaccoDepositEntry,
+  SaccoLoanEntry,
+  SaccoLoanRepayment,
+  SaccoMemberWallet,
+  SaccoSavingsGoal,
+  SaccoWalletTransaction,
+} from '../types/hub';
+import { formatMoney } from '../utils/storage';
+import { MemberAvatar } from './MemberAvatar';
+
+interface SaccoViewProps {
+  members: FamilyMember[];
+  activeMember?: FamilyMember;
+  currency: CurrencyCode;
+  deposits?: SaccoDepositEntry[];
+  goals?: SaccoSavingsGoal[];
+  loans?: SaccoLoanEntry[];
+  onAddDeposit: (input: {
+    memberId: string;
+    amount: number;
+    paymentMethod: SaccoDepositEntry['paymentMethod'];
+    weekNumber?: number;
+    tierLabel?: string;
+    reference?: string;
+    proofs?: ProofAttachment[];
+    notes?: string;
+  }) => void;
+  onVerifyDeposit?: (depositId: string, status: 'Approved' | 'Pending') => void;
+  onAddGoal: (input: {
+    title: string;
+    targetAmount: number;
+    deadline?: string;
+    description?: string;
+  }) => void;
+  onContributeGoal: (goalId: string, amount: number) => void;
+  onAddLoan: (input: {
+    amountRequested: number;
+    purpose: string;
+  }) => void;
+  onRepayLoan?: (
+    loanId: string,
+    input: {
+      amountPaid: number;
+      paymentMethod: SaccoLoanRepayment['paymentMethod'];
+      reference?: string;
+      proofs: ProofAttachment[];
+      notes?: string;
+    }
+  ) => void;
+  onUpdateLoanStatus: (loanId: string, status: SaccoLoanEntry['status'], reason?: string) => void;
+  onReportError?: (error: unknown) => void;
+}
+
+// Weekly Savings Tiers between UGX 5,000 and UGX 50,000
+const WEEKLY_TIERS = [
+  { id: 'tier-1', name: 'Tier 1 (Starter)', amount: 5000, badge: 'Starter' },
+  { id: 'tier-2', name: 'Tier 2 (Bronze)', amount: 10000, badge: 'Bronze' },
+  { id: 'tier-3', name: 'Tier 3 (Silver)', amount: 20000, badge: 'Silver' },
+  { id: 'tier-4', name: 'Tier 4 (Gold)', amount: 30000, badge: 'Gold' },
+  { id: 'tier-5', name: 'Tier 5 (Platinum)', amount: 40000, badge: 'Platinum' },
+  { id: 'tier-6', name: 'Tier 6 (Diamond)', amount: 50000, badge: 'Diamond' },
+];
+
+function getWeekNumber(date = new Date()): number {
+  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  return Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+}
+
+function AnimatedCurrency({
+  amount,
+  currency,
+  className = '',
+  prefix = '',
+  duration = 700,
+}: {
+  amount: number;
+  currency: CurrencyCode;
+  className?: string;
+  prefix?: string;
+  duration?: number;
+}) {
+  const [displayValue, setDisplayValue] = useState(amount);
+  const prevRef = useRef(amount);
+
+  useEffect(() => {
+    const startVal = prevRef.current;
+    const endVal = amount;
+    if (startVal === endVal) {
+      setDisplayValue(endVal);
+      return;
+    }
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      prevRef.current = endVal;
+      setDisplayValue(endVal);
+      return;
+    }
+
+    let frameId = 0;
+    const startTime = performance.now();
+    const step = (now: number) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const current = Math.round(startVal + (endVal - startVal) * eased);
+      setDisplayValue(current);
+      if (progress < 1) {
+        frameId = requestAnimationFrame(step);
+      } else {
+        prevRef.current = endVal;
+        setDisplayValue(endVal);
+      }
+    };
+    frameId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frameId);
+  }, [amount, duration]);
+
+  return (
+    <span className={`tabular-nums ${className}`}>
+      {prefix}
+      {formatMoney(displayValue, currency)}
+    </span>
+  );
+}
+
+function AnimatedProgressBar({
+  percentage,
+  barClassName = 'bg-teal-600',
+  trackClassName = 'bg-slate-200/80 dark:bg-slate-800',
+  heightClassName = 'h-2',
+  label,
+}: {
+  percentage: number;
+  barClassName?: string;
+  trackClassName?: string;
+  heightClassName?: string;
+  label?: string;
+}) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percentage)));
+  const [widthPct, setWidthPct] = useState(0);
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setWidthPct(clamped));
+    return () => cancelAnimationFrame(id);
+  }, [clamped]);
+
+  return (
+    <div
+      className={`w-full overflow-hidden rounded-full ${trackClassName} ${heightClassName}`}
+      role="progressbar"
+      aria-valuenow={clamped}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={label ?? 'Progress'}
+    >
+      <div
+        className={`${heightClassName} rounded-full transition-[width] duration-700 ease-out ${barClassName}`}
+        style={{ width: `${widthPct}%` }}
+      />
+    </div>
+  );
+}
+
+function SaccoWidget({
+  title,
+  subtitle,
+  icon,
+  iconClassName = 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400',
+  badge,
+  actions,
+  defaultCollapsed = false,
+  className = '',
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  icon: React.ReactNode;
+  iconClassName?: string;
+  badge?: React.ReactNode;
+  actions?: React.ReactNode;
+  defaultCollapsed?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
+  return (
+    <section
+      className={`rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs transition-all duration-300 hover:shadow-md flex flex-col ${className}`}
+    >
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 px-5 py-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className={`flex h-9 w-9 items-center justify-center rounded-xl shrink-0 ${iconClassName}`}>
+            {icon}
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                {title}
+              </h3>
+              {badge}
+            </div>
+            {subtitle && (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {subtitle}
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {actions}
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            aria-label={collapsed ? `Expand ${title}` : `Collapse ${title}`}
+            className="rounded-lg border border-slate-200 dark:border-slate-700 p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      </header>
+      {!collapsed && <div className="p-5 flex-1">{children}</div>}
+    </section>
+  );
+}
+
+export function SaccoView({
+  members,
+  activeMember,
+  currency,
+  deposits = [],
+  goals = [],
+  loans = [],
+  onAddDeposit,
+  onVerifyDeposit,
+  onAddGoal,
+  onContributeGoal,
+  onAddLoan,
+  onRepayLoan,
+  onUpdateLoanStatus,
+  onReportError,
+}: SaccoViewProps) {
+  const currentCalWeek = useMemo(() => getWeekNumber(new Date()), []);
+  const [subTab, setSubTab] = useState<
+    'all' | 'wallets' | 'weekly-savings' | 'loans' | 'goals' | 'articles' | 'history'
+  >('all');
+
+  // Modals
+  const [depositModalOpen, setDepositModalOpen] = useState(false);
+  const [goalModalOpen, setGoalModalOpen] = useState(false);
+  const [loanModalOpen, setLoanModalOpen] = useState(false);
+  const [repayLoanTarget, setRepayLoanTarget] = useState<SaccoLoanEntry | null>(null);
+  const [repayAmount, setRepayAmount] = useState('');
+  const [repayMethod, setRepayMethod] = useState<SaccoLoanRepayment['paymentMethod']>('Mobile Money');
+  const [repayRef, setRepayRef] = useState('');
+  const [repayNotes, setRepayNotes] = useState('');
+  const [repayProofs, setRepayProofs] = useState<ProofAttachment[]>([]);
+  const [repayUploadError, setRepayUploadError] = useState<string | null>(null);
+  const [statementModalOpen, setStatementModalOpen] = useState(false);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
+  const [popViewerAttachment, setPopViewerAttachment] = useState<ProofAttachment | null>(null);
+
+  // Selected wallet member (defaults to activeMember)
+  const [selectedWalletMemberId, setSelectedWalletMemberId] = useState<string>(
+    activeMember?.id ?? members[0]?.id ?? ''
+  );
+
+  // Weekly Payments Report State
+  const [reportMemberId, setReportMemberId] = useState<string>(
+    activeMember?.id ?? members[0]?.id ?? ''
+  );
+  const [reportWeekFrom, setReportWeekFrom] = useState<number>(1);
+  const [reportWeekTo, setReportWeekTo] = useState<number>(52);
+  const [reportStatusFilter, setReportStatusFilter] = useState<'All' | 'Approved' | 'Pending'>('All');
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
+
+  // Deposit Form State (Weekly model)
+  const [selectedTier, setSelectedTier] = useState<number>(20000);
+  const [customAmount, setCustomAmount] = useState('');
+  const [isCustomTier, setIsCustomTier] = useState(false);
+  const [depositWeek, setDepositWeek] = useState(currentCalWeek);
+  const [depositMethod, setDepositMethod] = useState<SaccoDepositEntry['paymentMethod']>('Mobile Money');
+  const [depositRef, setDepositRef] = useState('');
+  const [depositNotes, setDepositNotes] = useState('');
+  const [uploadedProofs, setUploadedProofs] = useState<ProofAttachment[]>([]);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [depositNotice, setDepositNotice] = useState<string | null>(null);
+
+  // Goal Form State
+  const [goalTitle, setGoalTitle] = useState('');
+  const [goalTarget, setGoalTarget] = useState('');
+  const [goalDeadline, setGoalDeadline] = useState('');
+  const [goalDesc, setGoalDesc] = useState('');
+  const [goalNotice, setGoalNotice] = useState<string | null>(null);
+
+  // Contribute Goal State
+  const [contributeGoalId, setContributeGoalId] = useState<string | null>(null);
+  const [contributeAmount, setContributeAmount] = useState('');
+
+  // Loan Form State (0% Interest-Free, No Guarantor, No Fixed Repayment Period)
+  const [loanAmount, setLoanAmount] = useState('');
+  const [loanPurpose, setLoanPurpose] = useState('');
+  const [loanNotice, setLoanNotice] = useState<string | null>(null);
+
+  // Articles search state
+  const [articlesSearch, setArticlesSearch] = useState('');
+  const [expandedArticle, setExpandedArticle] = useState<number | null>(null);
+
+  // Key Member Roles
+  const dadMember = useMemo(() => members.find((m) => isDadMember(m)), [members]);
+  const mumMember = useMemo(() => members.find((m) => isMumMember(m)), [members]);
+
+  const isCurrentActiveDad = isDadMember(activeMember);
+  const isCurrentActiveMum = isMumMember(activeMember);
+  const isSysAdmin = activeMember?.role === 'System Administrator';
+  const canInspectOtherReports = isCurrentActiveDad || isCurrentActiveMum || isSysAdmin;
+
+  // Individual Sacco Member Wallets computation
+  const memberWallets = useMemo<SaccoMemberWallet[]>(() => {
+    return members.map((m, idx) => {
+      const memberDeposits = deposits.filter((d) => d.memberId === m.id);
+      const approvedDeposits = memberDeposits.filter((d) => d.status === 'Approved');
+      const pendingDeposits = memberDeposits.filter((d) => d.status === 'Pending');
+
+      const availableBalance = approvedDeposits.reduce((s, d) => s + d.amount, 0);
+      const pendingBalance = pendingDeposits.reduce((s, d) => s + d.amount, 0);
+      const totalLifetimeDeposited = availableBalance + pendingBalance;
+
+      const activeLoanBalance = loans
+        .filter((l) => l.memberId === m.id && (l.status === 'Approved' || l.status === 'Disbursed'))
+        .reduce((s, l) => s + Math.max(0, l.amountRequested - (l.amountRepaid ?? 0)), 0);
+
+      const distinctWeeks = new Set(
+        approvedDeposits.map((d) => d.weekNumber ?? d.date)
+      ).size;
+
+      const sortedDeposits = [...memberDeposits].sort((a, b) =>
+        b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+      );
+
+      const cleanId = m.id.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(-3).padStart(3, '0');
+
+      return {
+        memberId: m.id,
+        memberName: m.name,
+        memberRole: m.role,
+        walletNumber: `WAL-SAC-${String(idx + 1).padStart(2, '0')}-${cleanId}`,
+        availableBalance,
+        pendingBalance,
+        totalLifetimeDeposited,
+        activeLoanBalance,
+        netSavings: availableBalance - activeLoanBalance,
+        weeklyStreak: distinctWeeks,
+        preferredTier: sortedDeposits[0]?.tierLabel,
+        lastDepositDate: sortedDeposits[0]?.date,
+      };
+    });
+  }, [members, deposits, loans]);
+
+  const walletByMemberId = useMemo(() => {
+    const map: Record<string, SaccoMemberWallet> = {};
+    for (const w of memberWallets) {
+      map[w.memberId] = w;
+    }
+    return map;
+  }, [memberWallets]);
+
+  // Balances calculation (kept in sync with verified deposits)
+  const memberBalances = useMemo(() => {
+    const map: Record<string, { total: number; count: number; lastDate?: string }> = {};
+    for (const m of members) {
+      map[m.id] = { total: 0, count: 0 };
+    }
+    for (const d of deposits) {
+      if (d.status === 'Approved') {
+        if (!map[d.memberId]) {
+          map[d.memberId] = { total: 0, count: 0 };
+        }
+        map[d.memberId].total += d.amount;
+        map[d.memberId].count += 1;
+        if (!map[d.memberId].lastDate || d.date > map[d.memberId].lastDate!) {
+          map[d.memberId].lastDate = d.date;
+        }
+      }
+    }
+    return map;
+  }, [members, deposits]);
+
+  const totalPoolSavings = useMemo(() => {
+    return Object.values(memberBalances).reduce((s, acc) => s + acc.total, 0);
+  }, [memberBalances]);
+
+  const totalOutstandingLoans = useMemo(() => {
+    return loans
+      .filter((l) => l.status === 'Approved' || l.status === 'Disbursed')
+      .reduce((s, l) => s + Math.max(0, l.amountRequested - (l.amountRepaid ?? 0)), 0);
+  }, [loans]);
+
+  const pendingDepositsCount = useMemo(() => {
+    return deposits.filter((d) => d.status === 'Pending').length;
+  }, [deposits]);
+
+  const reserveFund = Math.round(totalPoolSavings * 0.05);
+  const netLiquidity = Math.max(0, totalPoolSavings - totalOutstandingLoans);
+
+  const myWallet = activeMember ? walletByMemberId[activeMember.id] : undefined;
+  const mySavings = myWallet?.availableBalance ?? 0;
+  const myDepositsCount = activeMember ? memberBalances[activeMember.id]?.count ?? 0 : 0;
+
+  const activeInspectedWalletId =
+    selectedWalletMemberId && walletByMemberId[selectedWalletMemberId]
+      ? selectedWalletMemberId
+      : activeMember?.id ?? members[0]?.id ?? '';
+  const inspectedWallet = walletByMemberId[activeInspectedWalletId];
+
+  const inspectedWalletTransactions = useMemo<SaccoWalletTransaction[]>(() => {
+    if (!activeInspectedWalletId) return [];
+    const txns: SaccoWalletTransaction[] = [];
+
+    for (const d of deposits) {
+      if (d.memberId !== activeInspectedWalletId) continue;
+      txns.push({
+        id: `wtx-${d.id}`,
+        memberId: d.memberId,
+        memberName: d.memberName,
+        type: 'Weekly Deposit',
+        amount: d.amount,
+        date: d.date,
+        status: d.status === 'Approved' ? 'Completed' : 'Pending Verification',
+        reference: d.reference,
+        proofAttachment: d.proofs?.[0],
+        notes: `${d.tierLabel ?? 'Weekly Contribution'}${d.weekNumber ? ` · Week ${d.weekNumber}` : ''}${d.notes ? ` · ${d.notes}` : ''}`,
+        createdAt: d.createdAt,
+      });
+    }
+
+    for (const l of loans) {
+      if (l.memberId !== activeInspectedWalletId) continue;
+      if (l.status === 'Approved' || l.status === 'Disbursed' || l.status === 'Repaid') {
+        txns.push({
+          id: `wtx-loan-${l.id}`,
+          memberId: l.memberId,
+          memberName: l.memberName,
+          type: 'Loan Disbursement',
+          amount: l.amountRequested,
+          date: (l.approvedAt ?? l.createdAt).slice(0, 10),
+          status: 'Completed',
+          notes: `0% Loan · ${l.purpose}`,
+          createdAt: l.approvedAt ?? l.createdAt,
+        });
+      }
+      if (l.repayments && l.repayments.length > 0) {
+        for (const rep of l.repayments) {
+          txns.push({
+            id: `wtx-repay-${rep.id}`,
+            memberId: l.memberId,
+            memberName: l.memberName,
+            type: 'Loan Repayment',
+            amount: rep.amountPaid,
+            date: rep.date,
+            status: 'Completed',
+            reference: rep.reference,
+            proofAttachment: rep.proofs?.[0],
+            notes: `Principal repayment (${rep.paymentMethod}) on "${l.purpose}"${rep.notes ? ` · ${rep.notes}` : ''}`,
+            createdAt: rep.createdAt,
+          });
+        }
+      } else if ((l.amountRepaid ?? 0) > 0) {
+        txns.push({
+          id: `wtx-repay-${l.id}`,
+          memberId: l.memberId,
+          memberName: l.memberName,
+          type: 'Loan Repayment',
+          amount: l.amountRepaid ?? 0,
+          date: l.createdAt.slice(0, 10),
+          status: 'Completed',
+          notes: `Principal repayment on "${l.purpose}"`,
+          createdAt: l.createdAt,
+        });
+      }
+    }
+
+    return txns.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [activeInspectedWalletId, deposits, loans]);
+
+  // File upload handler for Proof of Loan Repayment (POR)
+  const handleRepayProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setRepayUploadError(null);
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const file = files[0];
+    if (file.size > 5 * 1024 * 1024) {
+      setRepayUploadError('File size exceeds 5MB limit. Please upload a smaller proof image or PDF.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      const newProof: ProofAttachment = {
+        id: `por-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        fileName: file.name,
+        mimeType: file.type || 'image/jpeg',
+        dataUrl,
+        uploadedBy: activeMember?.name ?? 'Member',
+        uploadedAt: new Date().toISOString(),
+        note: `Loan repayment proof (${repayLoanTarget?.purpose ?? 'Sacco Loan'})`,
+      };
+      setRepayProofs((prev) => [...prev, newProof]);
+    };
+    reader.onerror = () => {
+      setRepayUploadError('Failed to read proof file. Please try another image or PDF.');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  // File upload handler for Proof of Payment (POP)
+  const handlePopFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setUploadError(null);
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const file = files[0];
+    if (file.size > 5 * 1024 * 1024) {
+      setUploadError('File size exceeds 5MB limit. Please upload a smaller receipt image.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      const newProof: ProofAttachment = {
+        id: `pop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        fileName: file.name,
+        mimeType: file.type || 'image/jpeg',
+        dataUrl,
+        uploadedBy: activeMember?.name ?? 'Member',
+        uploadedAt: new Date().toISOString(),
+        note: `Week ${depositWeek} POP receipt`,
+      };
+      setUploadedProofs((prev) => [...prev, newProof]);
+    };
+    reader.onerror = () => {
+      setUploadError('Failed to read file. Please try another image.');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleDepositSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const finalAmount = isCustomTier ? Number(customAmount) : selectedTier;
+
+    if (isNaN(finalAmount) || finalAmount < 5000 || finalAmount > 50000) {
+      onReportError?.(new Error('Weekly deposit must be between UGX 5,000 and UGX 50,000.'));
+      return;
+    }
+
+    if (!activeMember) {
+      onReportError?.(new Error('Please select an active member profile first.'));
+      return;
+    }
+
+    // Require POP for every weekly payment
+    if (uploadedProofs.length === 0) {
+      setUploadError('Please attach Proof of Payment (POP receipt or screenshot) for this weekly deposit.');
+      return;
+    }
+
+    const tierObj = WEEKLY_TIERS.find((t) => t.amount === finalAmount);
+    const tierLabel = tierObj ? `${tierObj.name}: ${formatMoney(finalAmount, currency)}` : `Custom: ${formatMoney(finalAmount, currency)}`;
+
+    onAddDeposit({
+      memberId: activeMember.id,
+      amount: finalAmount,
+      paymentMethod: depositMethod,
+      weekNumber: depositWeek,
+      tierLabel,
+      reference: depositRef.trim() || undefined,
+      proofs: uploadedProofs,
+      notes: depositNotes.trim() || undefined,
+    });
+
+    setDepositModalOpen(false);
+    setUploadedProofs([]);
+    setDepositRef('');
+    setDepositNotes('');
+    setCustomAmount('');
+    setUploadError(null);
+    setDepositNotice(`Week ${depositWeek} deposit of ${formatMoney(finalAmount, currency)} submitted with Proof of Payment.`);
+    setTimeout(() => setDepositNotice(null), 5000);
+  };
+
+  const handleGoalSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const target = Number(goalTarget);
+    if (!goalTitle.trim() || isNaN(target) || target <= 0) {
+      onReportError?.(new Error('Please provide a goal title and valid target amount.'));
+      return;
+    }
+    onAddGoal({
+      title: goalTitle.trim(),
+      targetAmount: target,
+      deadline: goalDeadline || undefined,
+      description: goalDesc.trim() || undefined,
+    });
+    setGoalTitle('');
+    setGoalTarget('');
+    setGoalDeadline('');
+    setGoalDesc('');
+    setGoalModalOpen(false);
+    setGoalNotice('New household savings goal created.');
+    setTimeout(() => setGoalNotice(null), 4000);
+  };
+
+  const handleContributeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!contributeGoalId) return;
+    const amt = Number(contributeAmount);
+    if (isNaN(amt) || amt <= 0) return;
+    onContributeGoal(contributeGoalId, amt);
+    setContributeGoalId(null);
+    setContributeAmount('');
+  };
+
+  // Interest-Free Loan Application (No Guarantor & No Repayment Period required)
+  const handleLoanSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(loanAmount);
+    if (isNaN(amt) || amt <= 0) {
+      onReportError?.(new Error('Please enter a valid loan request amount.'));
+      return;
+    }
+
+    const maxLimit = mySavings * 3;
+    if (amt > maxLimit && !activeMember?.isAdmin && !isDadMember(activeMember)) {
+      onReportError?.(new Error(`Loan exceeds maximum borrowing limit of 3x your savings (${formatMoney(maxLimit, currency)}).`));
+      return;
+    }
+
+    onAddLoan({
+      amountRequested: amt,
+      purpose: loanPurpose.trim() || 'Household Development / Emergency',
+    });
+
+    setLoanAmount('');
+    setLoanPurpose('');
+    setLoanModalOpen(false);
+
+    const approverName = isCurrentActiveDad ? 'Sacco Treasurer (Mum)' : 'Sacco Chairman (Dad)';
+    setLoanNotice(`0% Interest-free loan application submitted (no guarantor or fixed repayment period needed). Awaiting approval from ${approverName}.`);
+    setTimeout(() => setLoanNotice(null), 6000);
+  };
+
+  const handleRepaySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!repayLoanTarget) return;
+    const amt = Number(repayAmount);
+    const remaining = Math.max(0, repayLoanTarget.amountRequested - (repayLoanTarget.amountRepaid ?? 0));
+    if (isNaN(amt) || amt <= 0 || amt > remaining) {
+      onReportError?.(new Error(`Please enter a valid amount paid between 1 and ${formatMoney(remaining, currency)}.`));
+      return;
+    }
+    if (repayProofs.length === 0) {
+      setRepayUploadError('Please attach Proof of Repayment (receipt screenshot, bank slip, or confirmation) before submitting.');
+      return;
+    }
+
+    onRepayLoan?.(repayLoanTarget.id, {
+      amountPaid: amt,
+      paymentMethod: repayMethod,
+      reference: repayRef.trim() || undefined,
+      proofs: repayProofs,
+      notes: repayNotes.trim() || undefined,
+    });
+
+    setLoanNotice(`Recorded 0% loan repayment of ${formatMoney(amt, currency)} with Proof of Repayment toward "${repayLoanTarget.purpose}".`);
+    setTimeout(() => setLoanNotice(null), 5000);
+    setRepayLoanTarget(null);
+    setRepayAmount('');
+    setRepayRef('');
+    setRepayNotes('');
+    setRepayProofs([]);
+    setRepayUploadError(null);
+  };
+
+  // Individual Weekly Payment Report Data & Export helpers
+  const effectiveReportMemberId = canInspectOtherReports
+    ? (reportMemberId || activeMember?.id || members[0]?.id || '')
+    : (activeMember?.id || members[0]?.id || '');
+
+  const reportMember = useMemo(
+    () => members.find((m) => m.id === effectiveReportMemberId) ?? activeMember ?? members[0],
+    [members, effectiveReportMemberId, activeMember]
+  );
+  const reportWallet = reportMember ? walletByMemberId[reportMember.id] : undefined;
+
+  const filteredReportDeposits = useMemo(() => {
+    if (!reportMember) return [];
+    return deposits
+      .filter((d) => {
+        if (d.memberId !== reportMember.id) return false;
+        if (reportStatusFilter !== 'All' && d.status !== reportStatusFilter) return false;
+        const wk = d.weekNumber ?? getWeekNumber(new Date(d.date));
+        if (wk < reportWeekFrom || wk > reportWeekTo) return false;
+        return true;
+      })
+      .sort((a, b) => (b.weekNumber ?? 0) - (a.weekNumber ?? 0) || b.date.localeCompare(a.date));
+  }, [deposits, reportMember, reportStatusFilter, reportWeekFrom, reportWeekTo]);
+
+  const reportStats = useMemo(() => {
+    const approved = filteredReportDeposits.filter((d) => d.status === 'Approved');
+    const pending = filteredReportDeposits.filter((d) => d.status === 'Pending');
+    const totalApproved = approved.reduce((s, d) => s + d.amount, 0);
+    const totalPending = pending.reduce((s, d) => s + d.amount, 0);
+    const withPop = filteredReportDeposits.filter((d) => (d.proofs?.length ?? 0) > 0).length;
+    const avgWeekly = approved.length > 0 ? Math.round(totalApproved / approved.length) : 0;
+    return {
+      totalCount: filteredReportDeposits.length,
+      approvedCount: approved.length,
+      pendingCount: pending.length,
+      totalApproved,
+      totalPending,
+      withPop,
+      avgWeekly,
+    };
+  }, [filteredReportDeposits]);
+
+  const openMemberWeeklyReport = (memberId?: string) => {
+    if (memberId) {
+      setReportMemberId(memberId);
+    } else if (activeMember?.id) {
+      setReportMemberId(activeMember.id);
+    }
+    setReportModalOpen(true);
+  };
+
+  const handleExportWeeklyCsv = () => {
+    if (!reportMember) return;
+    const escapeCsv = (val: string | number | undefined) => {
+      const str = String(val ?? '');
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+
+    const lines: string[] = [
+      ['Basaliza Family Sacco — Individual Weekly Payments Report'].map(escapeCsv).join(','),
+      ['Member Name', reportMember.name, 'Role', reportMember.role].map(escapeCsv).join(','),
+      ['Wallet Number', reportWallet?.walletNumber ?? 'N/A', 'Week Range', `Week ${reportWeekFrom} - Week ${reportWeekTo}`].map(escapeCsv).join(','),
+      ['Generated On', new Date().toLocaleString(), 'Status Filter', reportStatusFilter].map(escapeCsv).join(','),
+      ['Total Verified Paid', formatMoney(reportStats.totalApproved, currency), 'Pending Verification', formatMoney(reportStats.totalPending, currency)].map(escapeCsv).join(','),
+      '',
+      ['Week #', 'Date', 'Savings Tier', `Amount (${currency})`, 'Payment Method', 'Reference', 'POP Attached', 'Status', 'Verified By', 'Notes']
+        .map(escapeCsv)
+        .join(','),
+      ...filteredReportDeposits.map((d) =>
+        [
+          d.weekNumber ? `Week ${d.weekNumber}` : 'N/A',
+          d.date,
+          d.tierLabel ?? 'Weekly Deposit',
+          d.amount,
+          d.paymentMethod,
+          d.reference ?? '',
+          d.proofs && d.proofs.length > 0 ? `Yes (${d.proofs.map((p) => p.fileName).join('; ')})` : 'No',
+          d.status,
+          d.verifiedBy ?? (d.status === 'Pending' ? 'Awaiting Treasurer' : ''),
+          d.notes ?? '',
+        ]
+          .map(escapeCsv)
+          .join(',')
+      ),
+    ];
+
+    const csvContent = '\uFEFF' + lines.join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const slug = reportMember.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    link.href = url;
+    link.download = `sacco-weekly-payments-${slug}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    setReportNotice(`Exported CSV weekly payments report for ${reportMember.name}.`);
+    setTimeout(() => setReportNotice(null), 4000);
+  };
+
+  const handleExportWeeklyHtml = () => {
+    if (!reportMember) return;
+    const esc = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const rowsHtml = filteredReportDeposits
+      .map(
+        (d) => `
+        <tr>
+          <td>${d.weekNumber ? `Week ${d.weekNumber}` : '—'}</td>
+          <td>${esc(d.date)}</td>
+          <td>${esc(d.tierLabel ?? 'Weekly Deposit')}</td>
+          <td style="text-align:right;font-weight:700;">${esc(formatMoney(d.amount, currency))}</td>
+          <td>${esc(d.paymentMethod)}</td>
+          <td>${esc(d.reference ?? '—')}</td>
+          <td>${d.proofs && d.proofs.length > 0 ? `Attached (${d.proofs.length})` : 'None'}</td>
+          <td><span class="badge ${d.status === 'Approved' ? 'ok' : 'pend'}">${esc(d.status)}</span></td>
+          <td>${esc(d.verifiedBy ?? '—')}</td>
+        </tr>`
+      )
+      .join('');
+
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Weekly Sacco Payments Report - ${esc(reportMember.name)}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; color: #0f172a; margin: 32px; background: #fff; }
+    .hdr { border-bottom: 2px solid #0f766e; padding-bottom: 16px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: flex-start; }
+    h1 { margin: 0; font-size: 20px; color: #0f172a; }
+    .sub { font-size: 12px; color: #475569; margin-top: 4px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
+    .card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; background: #f8fafc; }
+    .lbl { font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; }
+    .val { font-size: 16px; font-weight: 700; margin-top: 4px; color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { border-bottom: 1px solid #e2e8f0; padding: 9px 8px; text-align: left; }
+    th { background: #f1f5f9; font-weight: 700; color: #334155; }
+    .badge { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; }
+    .ok { background: #dcfce7; color: #166534; }
+    .pend { background: #fef3c7; color: #92400e; }
+    .ftr { margin-top: 28px; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 12px; display: flex; justify-content: space-between; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <h1>Basaliza Family Sacco — Individual Weekly Payments Report</h1>
+      <div class="sub">Member: <strong>${esc(reportMember.name)}</strong> (${esc(reportMember.role)}) · Wallet: <strong>${esc(reportWallet?.walletNumber ?? 'N/A')}</strong></div>
+      <div class="sub">Scope: Week ${reportWeekFrom} to Week ${reportWeekTo} · Status: ${esc(reportStatusFilter)}</div>
+    </div>
+    <div class="sub" style="text-align:right;">
+      Generated: ${esc(new Date().toLocaleString())}<br/>
+      0% Interest Mutual Savings Hub
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card"><div class="lbl">Verified Paid</div><div class="val">${esc(formatMoney(reportStats.totalApproved, currency))}</div></div>
+    <div class="card"><div class="lbl">Pending POP</div><div class="val">${esc(formatMoney(reportStats.totalPending, currency))}</div></div>
+    <div class="card"><div class="lbl">Payments Logged</div><div class="val">${reportStats.totalCount} (${reportStats.withPop} w/ POP)</div></div>
+    <div class="card"><div class="lbl">Avg Weekly Deposit</div><div class="val">${esc(formatMoney(reportStats.avgWeekly, currency))}</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Week</th><th>Date</th><th>Tier</th><th style="text-align:right;">Amount</th><th>Channel</th><th>Reference</th><th>POP</th><th>Status</th><th>Verified By</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rowsHtml || '<tr><td colspan="9" style="text-align:center;color:#64748b;padding:24px;">No weekly deposits match the selected filters.</td></tr>'}
+    </tbody>
+  </table>
+  <div class="ftr">
+    <span>Sacco Chairman: ${esc(dadMember?.name ?? 'Dad (Household Head)')}</span>
+    <span>Sacco Treasurer: ${esc(mumMember?.name ?? 'Mum')}</span>
+  </div>
+</body>
+</html>`;
+
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const slug = reportMember.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    link.href = url;
+    link.download = `sacco-weekly-report-${slug}-${new Date().toISOString().slice(0, 10)}.html`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+
+    setReportNotice(`Downloaded formatted weekly report (.html) for ${reportMember.name}.`);
+    setTimeout(() => setReportNotice(null), 4000);
+  };
+
+  // Check if active user can approve a given loan
+  const canApproveLoan = (loan: SaccoLoanEntry) => {
+    const isApplicantDad =
+      loan.memberId === 'mem-1' ||
+      loan.memberName === 'Head of Household' ||
+      loan.requiredApproverRole === 'Sacco Treasurer (Mum)';
+
+    if (isApplicantDad) {
+      // Must be Mum (Sacco Treasurer) or System Admin
+      return isCurrentActiveMum || isSysAdmin;
+    } else {
+      // Must be Dad (Sacco Chairman) or System Admin
+      return isCurrentActiveDad || isSysAdmin;
+    }
+  };
+
+  // Sacco Articles / By-Laws Catalog
+  const SACCO_ARTICLES = [
+    {
+      articleNumber: 1,
+      title: 'Name, Foundation & Mutual Spirit',
+      tag: 'Constitution',
+      summary:
+        'The Sacco is officially named the "Basaliza Family Mutual Assistance & Savings Hub". It operates as an informal family cooperative aimed at fostering sound financial discipline, mutual trust, and collective safety reserves.',
+      clauses: [
+        'Every registered member of the household is eligible and encouraged to participate actively.',
+        'The Sacco is organized on principles of absolute transparency, mutual aid, and unreserved accountability.',
+        'All pooled assets are held in trust exclusively for household welfare, educational advances, emergency medical security, and agreed development projects.',
+      ],
+    },
+    {
+      articleNumber: 2,
+      title: 'Executive Leadership & Responsibilities',
+      tag: 'Governance',
+      summary:
+        'The governance of the Sacco is anchored by two permanent executive offices: the Sacco Chairman (Dad / Head of Household) and the Sacco Treasurer (Mum).',
+      clauses: [
+        'Sacco Chairman (Dad / Head of Household): Presides over general Sacco administration, signs off on household investment goals, and scrutinizes and approves loan applications from other household members.',
+        'Sacco Treasurer (Mum): Custodian of all weekly savings collections, responsible for verifying Proof of Payment (POP) submissions, managing the reserve buffer, and approving all loan applications submitted by the Sacco Chairman.',
+        'General Assembly: Composed of all household members, with full transparency into pool reserves and passbook balances.',
+      ],
+    },
+    {
+      articleNumber: 3,
+      title: 'Weekly Deposit Scheme & Contribution Tiers',
+      tag: 'Weekly Savings',
+      summary:
+        'Savings are remitted on a strict weekly cycle (Week 1 through Week 52), with members choosing from graduated weekly contribution tiers ranging from UGX 5,000 to UGX 50,000.',
+      clauses: [
+        'Tier 1: UGX 5,000 per week (Starter Saver for younger household members).',
+        'Tier 2: UGX 10,000 per week (Bronze Saver).',
+        'Tier 3: UGX 20,000 per week (Silver Saver).',
+        'Tier 4: UGX 30,000 per week (Gold Saver).',
+        'Tier 5: UGX 40,000 per week (Platinum Saver).',
+        'Tier 6: UGX 50,000 per week (Diamond Saver).',
+        'Custom weekly contributions are permitted provided they remain within the UGX 5,000 to UGX 50,000 boundary.',
+        'Members must maintain consistent weekly contributions to remain in good standing for borrowing facilities.',
+      ],
+    },
+    {
+      articleNumber: 4,
+      title: 'Mandatory Proof of Payment (POP) Verification',
+      tag: 'Audit & POP',
+      summary:
+        'To prevent omissions and maintain a pristine financial audit trail, every weekly contribution must be accompanied by digital Proof of Payment (POP).',
+      clauses: [
+        'Eligible POP includes Mobile Money transaction SMS screenshots, bank transfer slips, or signed cash receipts.',
+        'Submissions without an attached POP will remain in "Pending Verification" status until verified by the Sacco Treasurer (Mum).',
+        'The Sacco Treasurer holds the authority to review, confirm, or request clarification on any submitted POP.',
+      ],
+    },
+    {
+      articleNumber: 5,
+      title: '0% Interest-Free Credit Facility (No Guarantor · Flexible)',
+      tag: 'Zero Interest',
+      summary:
+        'All loans and advances extended to family members are strictly 0% interest-free, require no guarantor, and carry no fixed repayment period.',
+      clauses: [
+        'The Sacco rejects usury and interest: Members only repay the exact principal amount disbursed.',
+        'No Guarantor Required: Members qualify solely based on their own verified Sacco wallet savings standing.',
+        'Flexible Open-Ended Repayment: Loans have no fixed repayment deadline; members repay principal installments flexibly until cleared.',
+        'Maximum borrowing limit is set at three times (3x) the member’s total accumulated personal wallet savings.',
+        'Eligible purposes include school tuition fees, emergency medical treatments, home maintenance, and essential family initiatives.',
+      ],
+    },
+    {
+      articleNumber: 6,
+      title: 'Separation of Powers for Loan Approval',
+      tag: 'Checks & Balances',
+      summary:
+        'To eliminate conflicts of interest and uphold integrity, a strict two-tier approval hierarchy is enforced across all loan applications.',
+      clauses: [
+        'Loans by General Members: Any loan application submitted by children, relatives, staff, or general members must be scrutinized and approved by the Sacco Chairman (Dad).',
+        'Loans by the Sacco Chairman (Dad): Any loan application submitted by the Sacco Chairman must be scrutinized and approved exclusively by the Sacco Treasurer (Mum).',
+        'No executive or member is permitted to approve their own loan application under any circumstances.',
+      ],
+    },
+    {
+      articleNumber: 7,
+      title: 'Emergency Reserve Buffer & Annual Dividends',
+      tag: 'Safety & Surplus',
+      summary:
+        'The Sacco operates a statutory 5% emergency reserve buffer, while projected surplus earnings and bank dividends are shared proportionally at year end.',
+      clauses: [
+        'A mandatory reserve fund of 5% of total pool savings must remain in liquid reserves at all times.',
+        'Net liquidity (Pool minus active loans) is audited weekly by the Sacco Treasurer.',
+        'At the close of each calendar year, accrued interest or cooperative earnings are distributed to members proportionally according to their verified share balances.',
+      ],
+    },
+    {
+      articleNumber: 8,
+      title: 'Personal Member Wallets & Weekly Payment Reports',
+      tag: 'Wallets & Reporting',
+      summary:
+        'Every Sacco member holds an individual digital Sacco wallet tracking verified savings, pending POP submissions, and active loan balances, with self-service weekly report exports.',
+      clauses: [
+        'Each member account is assigned a unique Wallet Number (WAL-SAC-XX) displaying real-time verified savings and net wallet equity.',
+        'Every member can generate, filter by week range or status, print, and export (CSV / HTML) their individual report of weekly payments at any time.',
+        'All wallet inflows and loan repayments are logged chronologically with attached Proof of Payment references.',
+      ],
+    },
+  ];
+
+  const filteredArticles = useMemo(() => {
+    if (!articlesSearch.trim()) return SACCO_ARTICLES;
+    const q = articlesSearch.toLowerCase();
+    return SACCO_ARTICLES.filter(
+      (a) =>
+        a.title.toLowerCase().includes(q) ||
+        a.summary.toLowerCase().includes(q) ||
+        a.clauses.some((c) => c.toLowerCase().includes(q))
+    );
+  }, [articlesSearch]);
+
+  return (
+    <div className="space-y-6">
+      {/* Executive Leadership Banner */}
+      <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-r from-amber-50 via-teal-50/40 to-slate-50 dark:border-amber-900/60 dark:from-slate-900 dark:via-amber-950/20 dark:to-slate-900 p-5 shadow-xs">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-700 text-white shadow-md shrink-0">
+              <PiggyBank className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                  🏦 Home Sacco &amp; Savings Hub
+                </h1>
+                <span className="rounded-full bg-amber-100 dark:bg-amber-950/80 px-2.5 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                  Weekly Deposit Club
+                </span>
+                <span className="rounded-full bg-teal-100 dark:bg-teal-950/80 px-2.5 py-0.5 text-xs font-bold text-teal-800 dark:text-teal-300">
+                  0% Interest Credit
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                Weekly tiered savings (UGX 5k–50k) with Proof of Payment, interest-free credit, and strict dual-executive governance.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setDepositModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-700 px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-amber-800 transition-all duration-300 hover:scale-[1.02]"
+            >
+              <Upload className="h-4 w-4" />
+              <span>Make Weekly Deposit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLoanModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-teal-800 transition-all duration-300 hover:scale-[1.02]"
+            >
+              <CreditCard className="h-4 w-4" />
+              <span>Apply for 0% Loan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openMemberWeeklyReport(activeMember?.id)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 dark:border-teal-700 bg-teal-50/70 dark:bg-teal-950/40 px-3.5 py-2.5 text-xs font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-100 transition-all duration-300 hover:scale-[1.02]"
+            >
+              <Download className="h-4 w-4 text-teal-700 dark:text-teal-400" />
+              <span>Weekly Payment Report</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatementModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 transition-all duration-300 hover:scale-[1.02]"
+            >
+              <FileText className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+              <span>Passbook</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Executive Roles Cards */}
+        <div className="mt-4 pt-4 border-t border-amber-200/60 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="flex items-center gap-3 rounded-xl bg-white/80 dark:bg-slate-800/80 p-3 border border-amber-100 dark:border-slate-700/60">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold text-sm">
+              👑
+            </span>
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-400">
+                Sacco Chairman
+              </span>
+              <p className="font-bold text-xs text-slate-900 dark:text-slate-100 truncate">
+                {dadMember ? dadMember.name : 'Dad (Household Head)'}
+              </p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                Approves Member Loans · Governance
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 rounded-xl bg-white/80 dark:bg-slate-800/80 p-3 border border-teal-100 dark:border-slate-700/60">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-100 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 font-bold text-sm">
+              💼
+            </span>
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-teal-800 dark:text-teal-400">
+                Sacco Treasurer
+              </span>
+              <p className="font-bold text-xs text-slate-900 dark:text-slate-100 truncate">
+                {mumMember ? mumMember.name : 'Mum (Parent)'}
+              </p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                Verifies POPs · Approves Chairman Loans
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 rounded-xl bg-white/80 dark:bg-slate-800/80 p-3 border border-slate-200 dark:border-slate-700/60 sm:col-span-2 lg:col-span-1">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 font-bold text-sm">
+              ⚖️
+            </span>
+            <div className="min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                Approval Protocol
+              </span>
+              <p className="font-bold text-xs text-slate-900 dark:text-slate-100">
+                Dual Separation of Powers
+              </p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                Dad approved by Mum · Others approved by Dad
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {depositNotice && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200 animate-fadeIn">
+          {depositNotice}
+        </div>
+      )}
+
+      {loanNotice && (
+        <div className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-xs font-semibold text-teal-900 dark:border-teal-900 dark:bg-teal-950/60 dark:text-teal-200 animate-fadeIn">
+          {loanNotice}
+        </div>
+      )}
+
+      {reportNotice && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-xs font-semibold text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200 animate-fadeIn">
+          {reportNotice}
+        </div>
+      )}
+
+      {/* KPI STAT WIDGETS ROW (Animated Currency & Progress Bars) */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs transition-all duration-300 hover:scale-[1.01] hover:shadow-lg space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Sacco Pool</span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400">
+              <Coins className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            <AnimatedCurrency amount={totalPoolSavings} currency={currency} />
+          </div>
+          <AnimatedProgressBar
+            percentage={totalPoolSavings > 0 ? Math.min(100, Math.round((netLiquidity / totalPoolSavings) * 100)) : 0}
+            barClassName="bg-amber-600"
+            heightClassName="h-1.5"
+            label="Liquid pool ratio"
+          />
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            {totalPoolSavings > 0 ? `${Math.round((netLiquidity / totalPoolSavings) * 100)}% liquid` : 'Pooled across all weekly deposits'}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs transition-all duration-300 hover:scale-[1.01] hover:shadow-lg space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              My Wallet ({myWallet?.walletNumber ?? 'Active'})
+            </span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400">
+              <Wallet className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            <AnimatedCurrency amount={mySavings} currency={currency} />
+          </div>
+          <AnimatedProgressBar
+            percentage={Math.min(100, Math.round(((myWallet?.weeklyStreak ?? 0) / 52) * 100))}
+            barClassName="bg-teal-600"
+            heightClassName="h-1.5"
+            label="Annual weekly streak"
+          />
+          <p className="text-[11px] text-teal-700 dark:text-teal-400 font-semibold">
+            0% Credit Limit: <AnimatedCurrency amount={mySavings * 3} currency={currency} /> (3x)
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs transition-all duration-300 hover:scale-[1.01] hover:shadow-lg space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">0% Interest Loans Out</span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-400">
+              <CreditCard className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            <AnimatedCurrency amount={totalOutstandingLoans} currency={currency} />
+          </div>
+          <AnimatedProgressBar
+            percentage={totalPoolSavings > 0 ? Math.min(100, Math.round((totalOutstandingLoans / totalPoolSavings) * 100)) : 0}
+            barClassName="bg-indigo-600"
+            heightClassName="h-1.5"
+            label="Loan utilization"
+          />
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Net Liquidity: <AnimatedCurrency amount={netLiquidity} currency={currency} />
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs transition-all duration-300 hover:scale-[1.01] hover:shadow-lg space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Current Week Cycle</span>
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400">
+              <Calendar className="h-4 w-4" />
+            </div>
+          </div>
+          <div className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            Week {currentCalWeek} <span className="text-xs font-normal text-slate-400">/ 52</span>
+          </div>
+          <AnimatedProgressBar
+            percentage={Math.round((currentCalWeek / 52) * 100)}
+            barClassName="bg-emerald-600"
+            heightClassName="h-1.5"
+            label="Year progress"
+          />
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            5% Buffer: <AnimatedCurrency amount={reserveFund} currency={currency} />
+          </p>
+        </div>
+      </div>
+
+      {/* WIDGET WORKSPACE FILTER BAR */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+        {(
+          [
+            { id: 'all', label: '🧩 All Sacco Widgets' },
+            { id: 'wallets', label: '👛 Member Wallets' },
+            { id: 'weekly-savings', label: '📅 Weekly Savings & POP' },
+            { id: 'loans', label: '💳 Loans & Repayments' },
+            { id: 'goals', label: '🎯 Savings Goals' },
+            { id: 'history', label: '📒 Wallet & Audit Log' },
+            { id: 'articles', label: '📜 Articles & By-Laws' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setSubTab(tab.id)}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all duration-200 ${
+              subTab === tab.id
+                ? 'bg-amber-700 text-white shadow-xs'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <span>{tab.label}</span>
+            {tab.id === 'weekly-savings' && pendingDepositsCount > 0 && (
+              <span className="rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                {pendingDepositsCount} POP
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {/* MODULAR BENTO WIDGET GRID */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        {/* WIDGET 1: MY PERSONAL SACCO WALLET (Animated Currency & Progress Bars) */}
+        {(subTab === 'all' || subTab === 'wallets') && myWallet && (
+          <div className={subTab === 'all' ? 'xl:col-span-7' : 'xl:col-span-12'}>
+            <SaccoWidget
+              title={`My Sacco Wallet (${myWallet.walletNumber})`}
+              subtitle={`${myWallet.memberName} · ${myWallet.memberRole} · Animated real-time wallet balances`}
+              icon={<Wallet className="h-5 w-5" />}
+              iconClassName="bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
+              badge={
+                <span className="rounded-md bg-teal-100 dark:bg-teal-950/70 px-2 py-0.5 text-[10px] font-bold text-teal-800 dark:text-teal-300">
+                  {myWallet.weeklyStreak} / 52 Weeks
+                </span>
+              }
+              actions={
+                <button
+                  type="button"
+                  onClick={() => openMemberWeeklyReport(activeMember?.id)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100 transition-colors"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>Weekly Report</span>
+                </button>
+              }
+            >
+              <div className="rounded-2xl border border-teal-800/40 bg-gradient-to-br from-slate-900 via-teal-950 to-amber-950 p-5 text-white shadow-md space-y-5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                    <span className="text-[10px] uppercase tracking-wider text-teal-200">Verified Balance</span>
+                    <p className="mt-1 font-display text-base sm:text-lg font-bold text-white">
+                      <AnimatedCurrency amount={myWallet.availableBalance} currency={currency} />
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                    <span className="text-[10px] uppercase tracking-wider text-amber-200">Pending POP</span>
+                    <p className="mt-1 font-display text-base sm:text-lg font-bold text-amber-200">
+                      <AnimatedCurrency amount={myWallet.pendingBalance} currency={currency} />
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                    <span className="text-[10px] uppercase tracking-wider text-rose-200">Active 0% Loan</span>
+                    <p className="mt-1 font-display text-base sm:text-lg font-bold text-rose-200">
+                      <AnimatedCurrency amount={myWallet.activeLoanBalance} currency={currency} />
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                    <span className="text-[10px] uppercase tracking-wider text-emerald-200">Net Equity</span>
+                    <p className="mt-1 font-display text-base sm:text-lg font-bold text-emerald-300">
+                      <AnimatedCurrency amount={myWallet.netSavings} currency={currency} />
+                    </p>
+                  </div>
+                </div>
+
+                {/* Animated Wallet Progress Bars */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-teal-200 font-medium">Annual Weekly Streak</span>
+                      <span className="font-mono font-bold text-white">
+                        {myWallet.weeklyStreak} / 52 wks ({Math.min(100, Math.round((myWallet.weeklyStreak / 52) * 100))}%)
+                      </span>
+                    </div>
+                    <AnimatedProgressBar
+                      percentage={(myWallet.weeklyStreak / 52) * 100}
+                      barClassName="bg-amber-400"
+                      trackClassName="bg-white/15"
+                      heightClassName="h-2"
+                      label="Annual weekly deposit streak"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-teal-200 font-medium">Share of Sacco Pool</span>
+                      <span className="font-mono font-bold text-white">
+                        {totalPoolSavings > 0 ? Math.round((myWallet.availableBalance / totalPoolSavings) * 100) : 0}%
+                      </span>
+                    </div>
+                    <AnimatedProgressBar
+                      percentage={totalPoolSavings > 0 ? (myWallet.availableBalance / totalPoolSavings) * 100 : 0}
+                      barClassName="bg-emerald-400"
+                      trackClassName="bg-white/15"
+                      heightClassName="h-2"
+                      label="Wallet pool share"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-white/15 flex flex-wrap items-center justify-between gap-2.5">
+                  <span className="text-xs text-teal-100">
+                    3x Credit Capacity: <strong className="text-white"><AnimatedCurrency amount={myWallet.availableBalance * 3} currency={currency} /></strong>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDepositModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Top Up Week {currentCalWeek}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLoanModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                    >
+                      <CreditCard className="h-3.5 w-3.5" />
+                      <span>0% Loan</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </SaccoWidget>
+          </div>
+        )}
+
+        {/* WIDGET 2: SACCO GOVERNANCE & BY-LAWS HIGHLIGHTS */}
+        {subTab === 'all' && (
+          <div className="xl:col-span-5">
+            <SaccoWidget
+              title="Sacco Governance & Rules"
+              subtitle="Executive controls & charter highlights"
+              icon={<ShieldCheck className="h-5 w-5" />}
+              iconClassName="bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-400"
+              actions={
+                <button
+                  type="button"
+                  onClick={() => setSubTab('articles')}
+                  className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline"
+                >
+                  8 Articles →
+                </button>
+              }
+            >
+              <div className="space-y-4">
+                <ul className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300">
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Weekly Deposit Tiers:</strong> UGX 5,000 – UGX 50,000 per week with mandatory POP.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>0% Interest Loans:</strong> No guarantor &amp; no fixed repayment period; attach Proof of Repayment when paying back.
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-indigo-700 dark:text-indigo-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Dual Loan Approval:</strong> Dad approved by Mum (Treasurer); members approved by Dad (Chairman).
+                    </span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Wallets &amp; Reports:</strong> Individual digital wallets with self-service CSV/HTML weekly reports.
+                    </span>
+                  </li>
+                </ul>
+
+                <button
+                  type="button"
+                  onClick={() => setSubTab('articles')}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                >
+                  <BookOpen className="h-4 w-4" />
+                  <span>Open Full Sacco Articles</span>
+                </button>
+              </div>
+            </SaccoWidget>
+          </div>
+        )}
+
+        {/* WIDGET 3: ALL HOUSEHOLD MEMBER WALLETS & SAVERS LEADERBOARD */}
+        {(subTab === 'all' || subTab === 'wallets') && (
+          <div className="xl:col-span-12">
+            <SaccoWidget
+              title="Member Sacco Wallets & Leaderboard"
+              subtitle="Every member has a live Sacco wallet with animated balances, savings progress bars, and weekly report export"
+              icon={<LayoutGrid className="h-5 w-5" />}
+              iconClassName="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400"
+              badge={
+                <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                  {members.length} Active Wallets
+                </span>
+              }
+            >
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {members
+                  .slice()
+                  .sort((a, b) => (walletByMemberId[b.id]?.availableBalance ?? 0) - (walletByMemberId[a.id]?.availableBalance ?? 0))
+                  .map((m, idx) => {
+                    const w = walletByMemberId[m.id];
+                    if (!w) return null;
+                    const isSelected = activeInspectedWalletId === m.id;
+                    const isSelf = activeMember?.id === m.id;
+                    const isDad = isDadMember(m);
+                    const isMum = isMumMember(m);
+                    const poolSharePct = totalPoolSavings > 0 ? Math.round((w.availableBalance / totalPoolSavings) * 100) : 0;
+                    const streakPct = Math.min(100, Math.round((w.weeklyStreak / 52) * 100));
+
+                    const memberLoans = loans.filter(
+                      (l) => l.memberId === m.id && (l.status === 'Approved' || l.status === 'Disbursed' || l.status === 'Repaid')
+                    );
+                    const totalBorrowed = memberLoans.reduce((s, l) => s + l.amountRequested, 0);
+                    const totalRepaid = memberLoans.reduce(
+                      (s, l) => s + (l.amountRepaid ?? (l.status === 'Repaid' ? l.amountRequested : 0)),
+                      0
+                    );
+                    const loanRepaidPct = totalBorrowed > 0 ? Math.round((totalRepaid / totalBorrowed) * 100) : 100;
+
+                    return (
+                      <div
+                        key={m.id}
+                        className={`rounded-2xl border p-4 transition-all duration-300 hover:shadow-md flex flex-col justify-between gap-3 ${
+                          isSelected
+                            ? 'border-amber-600 bg-amber-50/40 dark:border-amber-600 dark:bg-amber-950/20 shadow-sm'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'
+                        }`}
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-950/60 font-bold text-[11px] text-amber-800 dark:text-amber-300 shrink-0">
+                                {idx + 1}
+                              </span>
+                              <MemberAvatar member={m} size="sm" />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <p className="font-bold text-xs text-slate-900 dark:text-slate-100 truncate">
+                                    {m.name} {isSelf ? '(You)' : ''}
+                                  </p>
+                                  {isDad && (
+                                    <span className="rounded bg-amber-100 dark:bg-amber-950 px-1.5 py-0.2 text-[9px] font-bold text-amber-800 dark:text-amber-300">
+                                      Chairman
+                                    </span>
+                                  )}
+                                  {isMum && (
+                                    <span className="rounded bg-teal-100 dark:bg-teal-950 px-1.5 py-0.2 text-[9px] font-bold text-teal-800 dark:text-teal-300">
+                                      Treasurer
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                  {w.walletNumber} · {m.role}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 text-xs">
+                            <div className="rounded-lg bg-white dark:bg-slate-900/90 p-2 border border-slate-100 dark:border-slate-800">
+                              <span className="text-[10px] text-slate-400 block">Verified Savings</span>
+                              <strong className="text-slate-900 dark:text-slate-100">
+                                <AnimatedCurrency amount={w.availableBalance} currency={currency} />
+                              </strong>
+                            </div>
+                            <div className="rounded-lg bg-white dark:bg-slate-900/90 p-2 border border-slate-100 dark:border-slate-800">
+                              <span className="text-[10px] text-slate-400 block">Pending POP</span>
+                              <strong className="text-amber-700 dark:text-amber-400">
+                                <AnimatedCurrency amount={w.pendingBalance} currency={currency} />
+                              </strong>
+                            </div>
+                            <div className="rounded-lg bg-white dark:bg-slate-900/90 p-2 border border-slate-100 dark:border-slate-800">
+                              <span className="text-[10px] text-slate-400 block">Active Loan</span>
+                              <strong className="text-rose-700 dark:text-rose-400">
+                                <AnimatedCurrency amount={w.activeLoanBalance} currency={currency} />
+                              </strong>
+                            </div>
+                            <div className="rounded-lg bg-white dark:bg-slate-900/90 p-2 border border-slate-100 dark:border-slate-800">
+                              <span className="text-[10px] text-slate-400 block">Net Equity</span>
+                              <strong className="text-emerald-700 dark:text-emerald-400">
+                                <AnimatedCurrency amount={w.netSavings} currency={currency} />
+                              </strong>
+                            </div>
+                          </div>
+
+                          {/* Wallet Progress Bars */}
+                          <div className="space-y-2 pt-1">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="text-slate-500 dark:text-slate-400">Weekly Consistency</span>
+                                <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
+                                  {w.weeklyStreak} / 52 wks ({streakPct}%)
+                                </span>
+                              </div>
+                              <AnimatedProgressBar
+                                percentage={streakPct}
+                                barClassName="bg-teal-600"
+                                heightClassName="h-1.5"
+                                label={`${m.name} weekly streak`}
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="text-slate-500 dark:text-slate-400">Pool Share</span>
+                                <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
+                                  {poolSharePct}% of Sacco pool
+                                </span>
+                              </div>
+                              <AnimatedProgressBar
+                                percentage={poolSharePct}
+                                barClassName="bg-amber-600"
+                                heightClassName="h-1.5"
+                                label={`${m.name} pool share`}
+                              />
+                            </div>
+
+                            {totalBorrowed > 0 && (
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[10px]">
+                                  <span className="text-slate-500 dark:text-slate-400">Loan Repayment Progress</span>
+                                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                                    {loanRepaidPct}% cleared
+                                  </span>
+                                </div>
+                                <AnimatedProgressBar
+                                  percentage={loanRepaidPct}
+                                  barClassName="bg-emerald-600"
+                                  heightClassName="h-1.5"
+                                  label={`${m.name} loan repayment progress`}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedWalletMemberId(m.id)}
+                            className={`flex-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                              isSelected
+                                ? 'bg-amber-700 text-white'
+                                : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {isSelected ? 'Inspecting Ledger' : 'Inspect Ledger'}
+                          </button>
+                          {(isSelf || canInspectOtherReports) && (
+                            <button
+                              type="button"
+                              onClick={() => openMemberWeeklyReport(m.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/50 px-2.5 py-1.5 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-100 transition-colors"
+                              title="Generate & export weekly payments report"
+                            >
+                              <Download className="h-3 w-3" />
+                              <span>Report</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </SaccoWidget>
+          </div>
+        )}
+
+        {/* WIDGET 4: WEEKLY SAVINGS TIERS & POP QUEUE */}
+        {(subTab === 'all' || subTab === 'weekly-savings') && (
+          <div className={subTab === 'all' ? 'xl:col-span-6' : 'xl:col-span-12'}>
+            <SaccoWidget
+              title="Weekly Savings & POP Verification"
+              subtitle={`Week ${currentCalWeek} · Tiers UGX 5,000 – 50,000 with Proof of Payment`}
+              icon={<Calendar className="h-5 w-5" />}
+              iconClassName="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400"
+              badge={
+                pendingDepositsCount > 0 ? (
+                  <span className="rounded-md bg-rose-100 dark:bg-rose-950/70 px-2 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                    {pendingDepositsCount} Pending POP
+                  </span>
+                ) : undefined
+              }
+              actions={
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openMemberWeeklyReport(activeMember?.id)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>Export</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDepositModalOpen(true)}
+                    className="rounded-lg bg-amber-700 hover:bg-amber-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                  >
+                    + Deposit
+                  </button>
+                </div>
+              }
+            >
+              <div className="space-y-5">
+                {/* Clickable Weekly Tiers */}
+                <div>
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
+                    Select Weekly Tier (UGX 5,000 – UGX 50,000)
+                  </h4>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {WEEKLY_TIERS.map((tier) => (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTier(tier.amount);
+                          setIsCustomTier(false);
+                          setDepositModalOpen(true);
+                        }}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 text-center transition-all duration-200 hover:border-amber-600 hover:scale-[1.02]"
+                      >
+                        <span className="rounded-full bg-amber-100 dark:bg-amber-950/70 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                          {tier.badge}
+                        </span>
+                        <p className="mt-1 font-display text-xs font-bold text-slate-900 dark:text-slate-100">
+                          {formatMoney(tier.amount, currency)}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Treasurer POP Verification Queue */}
+                {(isCurrentActiveMum || isCurrentActiveDad || isSysAdmin) && pendingDepositsCount > 0 && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30 p-3.5 space-y-2.5">
+                    <div className="flex items-center gap-2 font-bold text-amber-900 dark:text-amber-200 text-xs">
+                      <FileCheck className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+                      <span>POP Review Queue ({pendingDepositsCount} awaiting Treasurer)</span>
+                    </div>
+                    <div className="space-y-2">
+                      {deposits
+                        .filter((d) => d.status === 'Pending')
+                        .map((d) => (
+                          <div
+                            key={d.id}
+                            className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 p-3"
+                          >
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-xs text-slate-900 dark:text-slate-100">
+                                  {d.memberName}
+                                </span>
+                                <span className="font-display font-bold text-xs text-amber-700 dark:text-amber-400">
+                                  {formatMoney(d.amount, currency)}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {d.date} {d.weekNumber ? `· Week ${d.weekNumber}` : ''} {d.reference ? `· Ref: ${d.reference}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {d.proofs && d.proofs.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPopViewerAttachment(d.proofs![0])}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100"
+                                >
+                                  <Eye className="h-3 w-3 text-teal-600" />
+                                  <span>POP</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onVerifyDeposit?.(d.id, 'Approved')}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                              >
+                                <Check className="h-3 w-3" />
+                                <span>Verify</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* My Recent Weekly Contribution Log */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      My Weekly Deposits ({deposits.filter((d) => d.memberId === activeMember?.id).length})
+                    </h4>
+                  </div>
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    {deposits.filter((d) => d.memberId === activeMember?.id).length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
+                        No weekly deposits recorded yet. Tap "+ Deposit" above to begin!
+                      </p>
+                    ) : (
+                      deposits
+                        .filter((d) => d.memberId === activeMember?.id)
+                        .map((d) => (
+                          <div
+                            key={d.id}
+                            className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-display font-bold text-xs text-slate-900 dark:text-slate-100">
+                                  {formatMoney(d.amount, currency)}
+                                </span>
+                                <span className="rounded bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                                  {d.weekNumber ? `Wk ${d.weekNumber}` : 'Weekly'}
+                                </span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    d.status === 'Approved'
+                                      ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {d.status}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {d.date} · {d.paymentMethod} {d.verifiedBy ? `· ${d.verifiedBy}` : ''}
+                              </p>
+                            </div>
+                            {d.proofs && d.proofs.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setPopViewerAttachment(d.proofs![0])}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 shrink-0"
+                              >
+                                <Paperclip className="h-3 w-3 text-amber-600" />
+                                <span>POP</span>
+                              </button>
+                            )}
+                          </div>
+                        ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </SaccoWidget>
+          </div>
+        )}
+
+        {/* WIDGET 5: 0% INTEREST LOANS & REPAYMENT PLANS WITH PROOF */}
+        {(subTab === 'all' || subTab === 'loans') && (
+          <div className={subTab === 'all' ? 'xl:col-span-6' : 'xl:col-span-12'}>
+            <SaccoWidget
+              title="0% Loans & Repayment Plans"
+              subtitle="No guarantor · Flexible repayment · Proof of repayment required"
+              icon={<CreditCard className="h-5 w-5" />}
+              iconClassName="bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
+              badge={
+                <span className="rounded-md bg-teal-100 dark:bg-teal-950/70 px-2 py-0.5 text-[10px] font-bold text-teal-800 dark:text-teal-300">
+                  0% Interest
+                </span>
+              }
+              actions={
+                <button
+                  type="button"
+                  onClick={() => setLoanModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Apply</span>
+                </button>
+              }
+            >
+              <div className="space-y-3.5 max-h-[540px] overflow-y-auto pr-1">
+                {loans.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-10 text-center">
+                    No loan applications yet. Members can borrow up to 3x their wallet savings at 0% interest with no guarantor or fixed repayment period.
+                  </p>
+                ) : (
+                  loans.map((l) => {
+                    const canApprove = canApproveLoan(l);
+                    const isDadApplicant =
+                      l.memberId === 'mem-1' ||
+                      l.memberName === 'Head of Household' ||
+                      l.requiredApproverRole === 'Sacco Treasurer (Mum)';
+                    const repaid = l.amountRepaid ?? (l.status === 'Repaid' ? l.amountRequested : 0);
+                    const remaining = Math.max(0, l.amountRequested - repaid);
+                    const repaidPct = l.amountRequested > 0 ? Math.min(100, Math.round((repaid / l.amountRequested) * 100)) : 0;
+                    const canRecordRepayment =
+                      (l.status === 'Disbursed' || l.status === 'Approved') &&
+                      remaining > 0 &&
+                      (activeMember?.id === l.memberId || isCurrentActiveMum || isCurrentActiveDad || isSysAdmin);
+
+                    return (
+                      <div
+                        key={l.id}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-4 space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-display font-bold text-sm text-slate-900 dark:text-slate-100">
+                                {l.memberName}
+                              </span>
+                              <span className="font-display font-bold text-sm text-teal-700 dark:text-teal-400">
+                                <AnimatedCurrency amount={l.amountRequested} currency={currency} />
+                              </span>
+                              <span
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                                  l.status === 'Disbursed' || l.status === 'Repaid'
+                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : l.status === 'Pending Approval'
+                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                    : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                {l.status}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-300">
+                              Purpose: <strong className="text-slate-900 dark:text-slate-100">{l.purpose}</strong>
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              0% Interest · No guarantor · Approver: {isDadApplicant ? 'Sacco Treasurer (Mum)' : 'Sacco Chairman (Dad)'}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {l.status === 'Pending Approval' && (
+                              canApprove ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => onUpdateLoanStatus(l.id, 'Disbursed')}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors"
+                                  >
+                                    <Check className="h-3 w-3" />
+                                    <span>Approve</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onUpdateLoanStatus(l.id, 'Rejected', 'Exceeded limit or insufficient reserves')}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors"
+                                  >
+                                    <X className="h-3 w-3" />
+                                    <span>Reject</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <span className="rounded-lg bg-slate-200/80 dark:bg-slate-800 px-2.5 py-1 text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                  Awaiting {isDadApplicant ? 'Mum' : 'Dad'}
+                                </span>
+                              )
+                            )}
+                            {canRecordRepayment && onRepayLoan && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRepayLoanTarget(l);
+                                  setRepayAmount('');
+                                  setRepayRef('');
+                                  setRepayNotes('');
+                                  setRepayProofs([]);
+                                  setRepayUploadError(null);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors"
+                              >
+                                <Upload className="h-3 w-3" />
+                                <span>Pay &amp; Attach Proof</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Loan Repayment Plan Progress Bar */}
+                        {(l.status === 'Disbursed' || l.status === 'Approved' || l.status === 'Repaid') && (
+                          <div className="space-y-1.5 rounded-lg bg-white dark:bg-slate-900/80 p-3 border border-slate-100 dark:border-slate-800">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                Repayment Plan ({repaidPct}% cleared)
+                              </span>
+                              <span className="font-mono text-slate-600 dark:text-slate-300">
+                                Paid: <strong>{formatMoney(repaid, currency)}</strong> · Bal: <strong>{formatMoney(remaining, currency)}</strong>
+                              </span>
+                            </div>
+                            <AnimatedProgressBar
+                              percentage={repaidPct}
+                              barClassName={repaidPct >= 100 ? 'bg-emerald-600' : 'bg-teal-600'}
+                              heightClassName="h-2"
+                              label={`Repayment progress for ${l.purpose}`}
+                            />
+
+                            {/* Attached Proof of Repayment Installments */}
+                            {l.repayments && l.repayments.length > 0 && (
+                              <div className="pt-2 space-y-1.5 border-t border-slate-100 dark:border-slate-800 mt-2">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                  Repayment Submissions &amp; Proof Attachments ({l.repayments.length})
+                                </span>
+                                {l.repayments.map((rep) => (
+                                  <div
+                                    key={rep.id}
+                                    className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 dark:bg-slate-800/60 rounded-lg px-2.5 py-1.5"
+                                  >
+                                    <div className="min-w-0 truncate">
+                                      <strong className="text-emerald-700 dark:text-emerald-400">
+                                        +{formatMoney(rep.amountPaid, currency)}
+                                      </strong>{' '}
+                                      <span className="text-slate-500 dark:text-slate-400">
+                                        · {rep.date} · {rep.paymentMethod}
+                                        {rep.reference ? ` · Ref: ${rep.reference}` : ''}
+                                      </span>
+                                    </div>
+                                    {rep.proofs && rep.proofs.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPopViewerAttachment(rep.proofs[0])}
+                                        className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-teal-700 dark:text-teal-300 hover:bg-slate-100 shrink-0"
+                                      >
+                                        <Paperclip className="h-2.5 w-2.5" />
+                                        <span>Proof ({rep.proofs.length})</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </SaccoWidget>
+          </div>
+        )}
+
+        {/* WIDGET 6: HOUSEHOLD SAVINGS GOALS */}
+        {(subTab === 'all' || subTab === 'goals') && (
+          <div className={subTab === 'all' ? 'xl:col-span-5' : 'xl:col-span-12'}>
+            <SaccoWidget
+              title="Household Savings Goals"
+              subtitle="Collective targets for family projects & safety reserves"
+              icon={<Target className="h-5 w-5" />}
+              iconClassName="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400"
+              actions={
+                <button
+                  type="button"
+                  onClick={() => setGoalModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-amber-700 hover:bg-amber-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Add Goal</span>
+                </button>
+              }
+            >
+              <div className={`grid grid-cols-1 gap-3.5 ${subTab === 'goals' ? 'sm:grid-cols-2 lg:grid-cols-3' : ''}`}>
+                {goals.map((g) => {
+                  const pct = g.targetAmount > 0 ? Math.min(100, Math.round((g.currentAmount / g.targetAmount) * 100)) : 0;
+                  return (
+                    <div
+                      key={g.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="font-display font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100">
+                            {g.title}
+                          </h4>
+                          <span className="rounded-full bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                            {pct}%
+                          </span>
+                        </div>
+                        {g.description && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">{g.description}</p>
+                        )}
+                        <AnimatedProgressBar
+                          percentage={pct}
+                          barClassName="bg-amber-700"
+                          heightClassName="h-2"
+                          label={g.title}
+                        />
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                          <span><AnimatedCurrency amount={g.currentAmount} currency={currency} /></span>
+                          <span className="text-slate-400">Target: {formatMoney(g.targetAmount, currency)}</span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setContributeGoalId(g.id)}
+                        className="w-full rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50/60 dark:bg-amber-950/40 py-1.5 text-[11px] font-semibold text-amber-950 dark:text-amber-200 hover:bg-amber-100 transition-colors"
+                      >
+                        + Allocate Savings
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </SaccoWidget>
+          </div>
+        )}
+
+        {/* WIDGET 7: WALLET ACTIVITY & AUDIT LEDGER */}
+        {(subTab === 'all' || subTab === 'wallets' || subTab === 'history') && inspectedWallet && (
+          <div className={subTab === 'all' ? 'xl:col-span-7' : 'xl:col-span-12'}>
+            <SaccoWidget
+              title={`Wallet Activity & Audit Log — ${inspectedWallet.memberName}`}
+              subtitle={`${inspectedWallet.walletNumber} · Deposits, POPs, loan disbursements & repayment proofs`}
+              icon={<History className="h-5 w-5" />}
+              iconClassName="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+              actions={
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={activeInspectedWalletId}
+                    onChange={(e) => setSelectedWalletMemberId(e.target.value)}
+                    aria-label="Inspect wallet member"
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                  {(activeMember?.id === inspectedWallet.memberId || canInspectOtherReports) && (
+                    <button
+                      type="button"
+                      onClick={() => openMemberWeeklyReport(inspectedWallet.memberId)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>Weekly Report</span>
+                    </button>
+                  )}
+                </div>
+              }
+            >
+              <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                {inspectedWalletTransactions.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No wallet transactions recorded yet for {inspectedWallet.memberName}.
+                  </p>
+                ) : (
+                  inspectedWalletTransactions.map((tx) => {
+                    const isCredit = tx.type === 'Weekly Deposit' || tx.type === 'Loan Repayment';
+                    return (
+                      <div
+                        key={tx.id}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`flex h-8 w-8 items-center justify-center rounded-xl shrink-0 ${
+                              isCredit
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                            }`}
+                          >
+                            {isCredit ? (
+                              <ArrowDownLeft className="h-4 w-4" />
+                            ) : (
+                              <ArrowUpRight className="h-4 w-4" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-xs text-slate-900 dark:text-slate-100">
+                                {tx.type}
+                              </span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  tx.status === 'Completed'
+                                    ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                }`}
+                              >
+                                {tx.status}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {tx.date} {tx.notes ? `· ${tx.notes}` : ''} {tx.reference ? `· Ref: ${tx.reference}` : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {tx.proofAttachment && (
+                            <button
+                              type="button"
+                              onClick={() => setPopViewerAttachment(tx.proofAttachment!)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50"
+                            >
+                              <Paperclip className="h-3 w-3 text-amber-600" />
+                              <span>Proof</span>
+                            </button>
+                          )}
+                          <span
+                            className={`font-display text-xs sm:text-sm font-bold ${
+                              isCredit
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-indigo-700 dark:text-indigo-400'
+                            }`}
+                          >
+                            {isCredit ? '+' : '-'}
+                            {formatMoney(tx.amount, currency)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </SaccoWidget>
+          </div>
+        )}
+
+        {/* WIDGET 8: SACCO CONSTITUTION & 8 CORE ARTICLES */}
+        {(subTab === 'all' || subTab === 'articles') && (
+          <div className="xl:col-span-12">
+            <SaccoWidget
+              title="Basaliza Family Sacco Constitution & Articles"
+              subtitle="Official governance by-laws, weekly deposit rules, zero-interest terms & wallet reporting"
+              icon={<BookOpen className="h-5 w-5" />}
+              iconClassName="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400"
+              defaultCollapsed={subTab === 'all'}
+              badge={
+                <span className="rounded-md bg-amber-100 dark:bg-amber-950 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                  8 Core Articles
+                </span>
+              }
+              actions={
+                <div className="flex items-center gap-2">
+                  <div className="relative hidden sm:block">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3 w-3 text-slate-400" />
+                    <input
+                      type="text"
+                      value={articlesSearch}
+                      onChange={(e) => setArticlesSearch(e.target.value)}
+                      placeholder="Search articles..."
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 py-1 pl-7 pr-2.5 text-[11px] text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none w-44"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50"
+                  >
+                    <Printer className="h-3 w-3" />
+                    <span className="hidden sm:inline">Print</span>
+                  </button>
+                </div>
+              }
+            >
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {filteredArticles.map((art) => {
+                  const isExpanded = expandedArticle === art.articleNumber || Boolean(articlesSearch.trim());
+                  return (
+                    <div
+                      key={art.articleNumber}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-4 space-y-2.5"
+                    >
+                      <div
+                        onClick={() => setExpandedArticle(isExpanded ? null : art.articleNumber)}
+                        className="flex items-center justify-between cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 dark:bg-amber-950/60 font-bold text-[11px] text-amber-800 dark:text-amber-300 shrink-0">
+                            Art. {art.articleNumber}
+                          </span>
+                          <div>
+                            <h4 className="font-display font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100">
+                              {art.title}
+                            </h4>
+                            <span className="rounded bg-slate-200/70 dark:bg-slate-700 px-1.5 py-0.2 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                              {art.tag}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="text-slate-400">
+                          {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {art.summary}
+                      </p>
+
+                      {isExpanded && (
+                        <ul className="pt-2 border-t border-slate-200/70 dark:border-slate-700 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                          {art.clauses.map((clause, idx) => (
+                            <li key={idx} className="flex items-start gap-2">
+                              <CheckCircle2 className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
+                              <span>{clause}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </SaccoWidget>
+          </div>
+        )}
+      </div>
+
+      {/* WEEKLY DEPOSIT MODAL WITH TIERS AND MANDATORY POP */}
+      {depositModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                  💰 Record Weekly Sacco Deposit
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Select your weekly tier (UGX 5,000–50,000) and attach Proof of Payment (POP)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDepositModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleDepositSubmit} className="space-y-4 text-xs">
+              {/* Week Number Picker */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Week of the Year
+                  </label>
+                  <select
+                    value={depositWeek}
+                    onChange={(e) => setDepositWeek(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                  >
+                    {Array.from({ length: 52 }, (_, i) => i + 1).map((w) => (
+                      <option key={w} value={w}>
+                        Week {w} {w === currentCalWeek ? '(Current Week)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Payment Channel
+                  </label>
+                  <select
+                    value={depositMethod}
+                    onChange={(e) => setDepositMethod(e.target.value as SaccoDepositEntry['paymentMethod'])}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                  >
+                    <option value="Mobile Money">Mobile Money (MTN / Airtel)</option>
+                    <option value="Cash">Cash Deposit to Treasurer</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Savings Deduction">Savings Deduction</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Weekly Tier Selection (UGX 5,000 to UGX 50,000) */}
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-2">
+                  Select Weekly Savings Tier (UGX 5,000 to UGX 50,000) *
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {WEEKLY_TIERS.map((tier) => {
+                    const isSelected = !isCustomTier && selectedTier === tier.amount;
+                    return (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTier(tier.amount);
+                          setIsCustomTier(false);
+                        }}
+                        className={`rounded-xl border p-2.5 text-center transition-all ${
+                          isSelected
+                            ? 'border-amber-600 bg-amber-50 dark:bg-amber-950/70 font-bold text-amber-900 dark:text-amber-200 shadow-2xs'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                        }`}
+                      >
+                        <span className="block text-[10px] text-slate-500">{tier.badge}</span>
+                        <strong className="block text-xs">{formatMoney(tier.amount, currency)}</strong>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsCustomTier(!isCustomTier)}
+                    className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline"
+                  >
+                    {isCustomTier ? '← Use standard preset tiers' : '+ Enter custom weekly amount (5,000 - 50,000)'}
+                  </button>
+                  {isCustomTier && (
+                    <input
+                      type="number"
+                      min="5000"
+                      max="50000"
+                      step="1000"
+                      required
+                      value={customAmount}
+                      onChange={(e) => setCustomAmount(e.target.value)}
+                      placeholder="e.g. 25000"
+                      className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Transaction Ref */}
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Transaction Reference / Receipt ID (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={depositRef}
+                  onChange={(e) => setDepositRef(e.target.value)}
+                  placeholder="e.g. MM261214A or Bank Slip #104"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                />
+              </div>
+
+              {/* MANDATORY PROOF OF PAYMENT (POP) ATTACHMENT */}
+              <div className="rounded-xl border border-dashed border-amber-300 dark:border-amber-700 bg-amber-50/40 dark:bg-amber-950/30 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <Paperclip className="h-3.5 w-3.5 text-amber-600" />
+                    <span>Attach Proof of Payment (POP) *</span>
+                  </span>
+                  <span className="text-[10px] text-amber-700 dark:text-amber-400 font-semibold">
+                    Mandatory for verification
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Upload Mobile Money confirmation screenshot, bank deposit slip, or receipt photo.
+                </p>
+
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 transition-colors">
+                  <Upload className="h-3.5 w-3.5 text-amber-600" />
+                  <span>Choose POP Image / Receipt</span>
+                  <input
+                    type="file"
+                    accept="image/*,.pdf"
+                    onChange={handlePopFileUpload}
+                    className="hidden"
+                  />
+                </label>
+
+                {uploadError && (
+                  <p className="text-[11px] font-semibold text-rose-600">{uploadError}</p>
+                )}
+
+                {uploadedProofs.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    {uploadedProofs.map((p, idx) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800 text-xs"
+                      >
+                        <div className="flex items-center gap-2 truncate">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate text-slate-800 dark:text-slate-200">{p.fileName}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setUploadedProofs((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-rose-500 hover:text-rose-700 text-xs p-1"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Notes (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={depositNotes}
+                  onChange={(e) => setDepositNotes(e.target.value)}
+                  placeholder="e.g. Week 50 savings contribution"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setDepositModalOpen(false)}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-amber-700 px-5 py-2 text-xs font-semibold text-white hover:bg-amber-800 transition-colors shadow-xs"
+                >
+                  Submit Deposit with POP
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 0% INTEREST LOAN APPLICATION MODAL (No Guarantor, No Repayment Period) */}
+      {loanModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                  💳 Apply for 0% Interest-Free Loan
+                </h3>
+                <p className="text-[11px] text-teal-700 dark:text-teal-400 font-semibold">
+                  Zero Interest · No Guarantor Needed · No Fixed Repayment Period
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLoanModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleLoanSubmit} className="space-y-4 text-xs">
+              <div className="rounded-xl bg-teal-50 dark:bg-teal-950/40 p-3 border border-teal-200/60 dark:border-teal-900/60 text-xs text-teal-900 dark:text-teal-200 space-y-1">
+                <p className="font-bold flex items-center gap-1.5">
+                  <Scale className="h-3.5 w-3.5 text-teal-700" />
+                  <span>Approval Authority &amp; Terms</span>
+                </p>
+                <p className="text-[11px] leading-relaxed">
+                  {isCurrentActiveDad
+                    ? 'As the Household Head (Dad), your loan application will be reviewed and approved by Mum (Sacco Treasurer).'
+                    : 'Your loan application will be reviewed and approved by the Household Head (Dad / Sacco Chairman).'}
+                  {' '}No guarantor or fixed repayment period is required.
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Loan Amount Requested ({currency})
+                </label>
+                <input
+                  type="number"
+                  required
+                  min="10000"
+                  step="5000"
+                  value={loanAmount}
+                  onChange={(e) => setLoanAmount(e.target.value)}
+                  placeholder="e.g. 500000"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm font-mono text-slate-900 dark:text-slate-100 focus:border-teal-700 focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Your wallet savings: {formatMoney(mySavings, currency)} (Max borrowing: {formatMoney(mySavings * 3, currency)})
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Purpose of Loan
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={loanPurpose}
+                  onChange={(e) => setLoanPurpose(e.target.value)}
+                  placeholder="e.g. Term 1 School Fees Advance / Medical Emergency"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setLoanModalOpen(false)}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-teal-700 px-5 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition-colors shadow-xs"
+                >
+                  Submit 0% Loan Application
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* LOAN REPAYMENT MODAL WITH AMOUNT PAID INPUT & MANDATORY PROOF OF REPAYMENT */}
+      {repayLoanTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                  💳 Record 0% Loan Repayment
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Input amount paid and attach Proof of Repayment
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRepayLoanTarget(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleRepaySubmit} className="space-y-4 text-xs">
+              {(() => {
+                const paidSoFar = repayLoanTarget.amountRepaid ?? 0;
+                const remBal = Math.max(0, repayLoanTarget.amountRequested - paidSoFar);
+                return (
+                  <>
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-1.5 border border-slate-200 dark:border-slate-700">
+                      <p className="font-bold text-slate-900 dark:text-slate-100">{repayLoanTarget.memberName}</p>
+                      <p className="text-slate-500 dark:text-slate-400">{repayLoanTarget.purpose}</p>
+                      <div className="flex justify-between pt-1 text-[11px]">
+                        <span>Principal: <strong>{formatMoney(repayLoanTarget.amountRequested, currency)}</strong></span>
+                        <span className="font-semibold text-teal-700 dark:text-teal-400">
+                          Remaining: {formatMoney(remBal, currency)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block font-medium text-slate-700 dark:text-slate-300">
+                          Amount Paid ({currency}) *
+                        </label>
+                        <div className="flex items-center gap-1">
+                          {[0.25, 0.5, 1].map((frac) => {
+                            const preset = Math.max(1000, Math.round(remBal * frac));
+                            return (
+                              <button
+                                key={frac}
+                                type="button"
+                                onClick={() => setRepayAmount(String(frac === 1 ? remBal : Math.min(remBal, preset)))}
+                                className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-teal-100 hover:text-teal-800"
+                              >
+                                {frac === 1 ? 'Full' : `${frac * 100}%`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <input
+                        type="number"
+                        required
+                        min="1"
+                        max={remBal}
+                        step="any"
+                        value={repayAmount}
+                        onChange={(e) => setRepayAmount(e.target.value)}
+                        placeholder={`Enter amount paid (up to ${remBal})`}
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm font-mono text-slate-900 dark:text-slate-100 focus:border-teal-700 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Payment Channel
+                        </label>
+                        <select
+                          value={repayMethod}
+                          onChange={(e) => setRepayMethod(e.target.value as SaccoLoanRepayment['paymentMethod'])}
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-700 focus:outline-none"
+                        >
+                          <option value="Mobile Money">Mobile Money</option>
+                          <option value="Bank Transfer">Bank Transfer</option>
+                          <option value="Cash">Cash to Treasurer</option>
+                          <option value="Wallet Deduction">Wallet Deduction</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                          Reference ID (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={repayRef}
+                          onChange={(e) => setRepayRef(e.target.value)}
+                          placeholder="e.g. MM-REP-901"
+                          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:border-teal-700 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* MANDATORY PROOF OF REPAYMENT ATTACHMENT */}
+                    <div className="rounded-xl border border-dashed border-teal-300 dark:border-teal-700 bg-teal-50/40 dark:bg-teal-950/30 p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                          <Paperclip className="h-3.5 w-3.5 text-teal-600" />
+                          <span>Attach Proof of Repayment *</span>
+                        </span>
+                        <span className="text-[10px] text-teal-700 dark:text-teal-400 font-semibold">
+                          Mandatory
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Upload Mobile Money confirmation screenshot, bank slip, or signed repayment receipt.
+                      </p>
+                      <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 transition-colors">
+                        <Upload className="h-3.5 w-3.5 text-teal-600" />
+                        <span>Choose Proof Image / PDF</span>
+                        <input
+                          type="file"
+                          accept="image/*,.pdf"
+                          onChange={handleRepayProofUpload}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {repayUploadError && (
+                        <p className="text-[11px] font-semibold text-rose-600">{repayUploadError}</p>
+                      )}
+
+                      {repayProofs.length > 0 && (
+                        <div className="space-y-1.5 pt-1">
+                          {repayProofs.map((p, idx) => (
+                            <div
+                              key={p.id}
+                              className="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800 text-xs"
+                            >
+                              <div className="flex items-center gap-2 truncate">
+                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                                <span className="truncate text-slate-800 dark:text-slate-200">{p.fileName}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setRepayProofs((prev) => prev.filter((_, i) => i !== idx))}
+                                className="text-rose-500 hover:text-rose-700 text-xs p-1"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Notes (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={repayNotes}
+                        onChange={(e) => setRepayNotes(e.target.value)}
+                        placeholder="e.g. Partial repayment installment"
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-teal-700 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setRepayLoanTarget(null)}
+                        className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="rounded-xl bg-teal-700 px-5 py-2 text-xs font-semibold text-white hover:bg-teal-800 transition-colors"
+                      >
+                        Submit Repayment &amp; Proof
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* INDIVIDUAL WEEKLY PAYMENTS REPORT GENERATOR & EXPORT MODAL */}
+      {reportModalOpen && reportMember && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-3xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                  📊 Individual Weekly Payments Report
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Generate, filter, print, or export individual weekly contribution statements
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReportModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Report Filters */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Member Account
+                </label>
+                {canInspectOtherReports ? (
+                  <select
+                    value={effectiveReportMemberId}
+                    onChange={(e) => setReportMemberId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                  >
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                    {reportMember.name}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  From Week
+                </label>
+                <select
+                  value={reportWeekFrom}
+                  onChange={(e) => setReportWeekFrom(Number(e.target.value))}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  {Array.from({ length: 52 }, (_, i) => i + 1).map((w) => (
+                    <option key={w} value={w}>
+                      Week {w}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  To Week
+                </label>
+                <select
+                  value={reportWeekTo}
+                  onChange={(e) => setReportWeekTo(Number(e.target.value))}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  {Array.from({ length: 52 }, (_, i) => i + 1).map((w) => (
+                    <option key={w} value={w}>
+                      Week {w}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Status Filter
+                </label>
+                <select
+                  value={reportStatusFilter}
+                  onChange={(e) => setReportStatusFilter(e.target.value as 'All' | 'Approved' | 'Pending')}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="All">All Submissions</option>
+                  <option value="Approved">Approved Only</option>
+                  <option value="Pending">Pending Verification</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Report Summary Metrics */}
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3">
+                <span className="text-[10px] text-slate-500 block">Wallet ID</span>
+                <strong className="font-mono text-slate-900 dark:text-slate-100">
+                  {reportWallet?.walletNumber ?? 'N/A'}
+                </strong>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3">
+                <span className="text-[10px] text-slate-500 block">Verified Weekly Paid</span>
+                <strong className="text-emerald-700 dark:text-emerald-400">
+                  {formatMoney(reportStats.totalApproved, currency)}
+                </strong>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3">
+                <span className="text-[10px] text-slate-500 block">Pending POP</span>
+                <strong className="text-amber-700 dark:text-amber-400">
+                  {formatMoney(reportStats.totalPending, currency)}
+                </strong>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3">
+                <span className="text-[10px] text-slate-500 block">Payments / POP Rate</span>
+                <strong className="text-slate-900 dark:text-slate-100">
+                  {reportStats.totalCount} ({reportStats.withPop} w/ POP)
+                </strong>
+              </div>
+            </div>
+
+            {/* Report Table */}
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  <tr>
+                    <th className="px-3 py-2.5">Week</th>
+                    <th className="px-3 py-2.5">Date</th>
+                    <th className="px-3 py-2.5">Tier</th>
+                    <th className="px-3 py-2.5 text-right">Amount</th>
+                    <th className="px-3 py-2.5">Channel</th>
+                    <th className="px-3 py-2.5">POP</th>
+                    <th className="px-3 py-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredReportDeposits.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-3 py-8 text-center text-slate-500 dark:text-slate-400">
+                        No weekly payments found for {reportMember.name} in the selected filter range.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredReportDeposits.map((d) => (
+                      <tr key={d.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                        <td className="px-3 py-2.5 font-mono font-semibold">
+                          {d.weekNumber ? `Wk ${d.weekNumber}` : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-slate-600 dark:text-slate-300">{d.date}</td>
+                        <td className="px-3 py-2.5 text-slate-700 dark:text-slate-200">
+                          {d.tierLabel ?? 'Weekly Deposit'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-bold text-slate-900 dark:text-slate-100">
+                          {formatMoney(d.amount, currency)}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">{d.paymentMethod}</td>
+                        <td className="px-3 py-2.5">
+                          {d.proofs && d.proofs.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => setPopViewerAttachment(d.proofs![0])}
+                              className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-semibold hover:underline"
+                            >
+                              <Paperclip className="h-3 w-3" />
+                              <span>View</span>
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">None</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                              d.status === 'Approved'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            }`}
+                          >
+                            {d.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Export Buttons */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Average weekly deposit: <strong>{formatMoney(reportStats.avgWeekly, currency)}</strong>
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportWeeklyCsv}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors shadow-xs"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Export CSV (.csv)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportWeeklyHtml}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors shadow-xs"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Export Statement (.html)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Print / PDF</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* POP VIEWER MODAL */}
+      {popViewerAttachment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Paperclip className="h-4 w-4 text-amber-600" />
+                <h3 className="font-display font-bold text-sm text-slate-900 dark:text-slate-100 truncate max-w-[280px]">
+                  {popViewerAttachment.fileName}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPopViewerAttachment(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="max-h-[60vh] overflow-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2 flex items-center justify-center">
+              {popViewerAttachment.mimeType.startsWith('image/') || popViewerAttachment.dataUrl.startsWith('data:image/') ? (
+                <img
+                  src={popViewerAttachment.dataUrl}
+                  alt={popViewerAttachment.fileName}
+                  className="max-h-[50vh] max-w-full rounded-lg object-contain shadow-xs"
+                />
+              ) : (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  <FileText className="mx-auto h-12 w-12 text-slate-400 mb-2" />
+                  <p>Document Attachment: {popViewerAttachment.fileName}</p>
+                </div>
+              )}
+            </div>
+
+            <div className="text-xs text-slate-500 flex justify-between items-center">
+              <span>Uploaded by {popViewerAttachment.uploadedBy}</span>
+              <a
+                href={popViewerAttachment.dataUrl}
+                download={popViewerAttachment.fileName}
+                className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 font-semibold hover:underline"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Download</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PASSBOOK STATEMENT MODAL */}
+      {statementModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                📄 Official Sacco Member Passbook
+              </h3>
+              <button
+                type="button"
+                onClick={() => setStatementModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs text-slate-700 dark:text-slate-300">
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-4 border border-slate-200 dark:border-slate-700 space-y-2">
+                <div className="flex justify-between font-bold">
+                  <span>Member Account:</span>
+                  <span>{activeMember?.name}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Designation:</span>
+                  <span>{activeMember?.role}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Total Verified Weekly Savings:</span>
+                  <span className="font-bold text-amber-700 dark:text-amber-400">{formatMoney(mySavings, currency)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>0% Interest Credit Entitlement (3x):</span>
+                  <span className="font-bold text-teal-700 dark:text-teal-400">{formatMoney(mySavings * 3, currency)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Verified Deposits:</span>
+                  <span>{myDepositsCount} Weekly Transactions</span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200 space-y-1">
+                <p className="font-bold">Executive Certification:</p>
+                <p>
+                  Sacco Chairman: {dadMember?.name ?? 'Dad (Household Head)'} · Sacco Treasurer: {mumMember?.name ?? 'Mum'}
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="rounded-xl bg-amber-700 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-800 transition-colors shadow-xs"
+                >
+                  Print / Save Passbook
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatementModalOpen(false)}
+                  className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CREATE GOAL MODAL */}
+      {goalModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                🎯 Create Savings Goal
+              </h3>
+              <button
+                type="button"
+                onClick={() => setGoalModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleGoalSubmit} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Goal Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={goalTitle}
+                  onChange={(e) => setGoalTitle(e.target.value)}
+                  placeholder="e.g. Solar Power Inverter"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Target Amount ({currency})
+                </label>
+                <input
+                  type="number"
+                  required
+                  min="10000"
+                  step="10000"
+                  value={goalTarget}
+                  onChange={(e) => setGoalTarget(e.target.value)}
+                  placeholder="e.g. 1500000"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Target Deadline (Optional)
+                </label>
+                <input
+                  type="date"
+                  value={goalDeadline}
+                  onChange={(e) => setGoalDeadline(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Description (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={goalDesc}
+                  onChange={(e) => setGoalDesc(e.target.value)}
+                  placeholder="e.g. Backup power for study & work"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setGoalModalOpen(false)}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-amber-700 px-5 py-2 text-xs font-semibold text-white hover:bg-amber-800 transition-colors shadow-xs"
+                >
+                  Save Goal
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ALLOCATE SAVINGS TO GOAL MODAL */}
+      {contributeGoalId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                🎯 Allocate Savings to Goal
+              </h3>
+              <button
+                type="button"
+                onClick={() => setContributeGoalId(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleContributeSubmit} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Contribution Amount ({currency})
+                </label>
+                <input
+                  type="number"
+                  required
+                  min="1000"
+                  step="500"
+                  value={contributeAmount}
+                  onChange={(e) => setContributeAmount(e.target.value)}
+                  placeholder="e.g. 50000"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setContributeGoalId(null)}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-amber-700 px-5 py-2 text-xs font-semibold text-white hover:bg-amber-800 transition-colors shadow-xs"
+                >
+                  Add Contribution
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

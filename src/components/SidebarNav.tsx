@@ -10,6 +10,7 @@ import {
   Mail,
   Moon,
   Palette,
+  PiggyBank,
   Receipt,
   Settings,
   ShieldCheck,
@@ -107,6 +108,12 @@ export function SidebarNav({
           label: isSysAdmin ? 'Household Directory' : 'Family Directory',
           icon: Users,
           iconColorClass: 'text-indigo-600',
+        },
+        {
+          id: 'sacco',
+          label: 'Home Sacco & Savings',
+          icon: PiggyBank,
+          iconColorClass: 'text-amber-700',
         },
         {
           id: 'mailbox',
@@ -322,31 +329,31 @@ export function SidebarNav({
             <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
               Display Mode
             </span>
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-950">
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-950 transition-colors">
               <button
                 type="button"
                 onClick={() => onChangeColorMode('light')}
                 aria-pressed={colorMode === 'light'}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all duration-300 ${
                   colorMode === 'light'
-                    ? 'bg-teal-900 text-white'
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
-                <Sun className="h-3 w-3" aria-hidden="true" />
+                <Sun className={`h-3 w-3 transition-all duration-300 ${colorMode === 'light' ? 'text-amber-500 scale-110 rotate-0' : 'text-slate-400 rotate-45'}`} aria-hidden="true" />
                 <span>Light</span>
               </button>
               <button
                 type="button"
                 onClick={() => onChangeColorMode('dark')}
                 aria-pressed={colorMode === 'dark'}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all duration-300 ${
                   colorMode === 'dark'
-                    ? 'bg-teal-700 text-white'
+                    ? 'bg-teal-700 text-white shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
-                <Moon className="h-3 w-3" aria-hidden="true" />
+                <Moon className={`h-3 w-3 transition-all duration-300 ${colorMode === 'dark' ? 'text-indigo-200 scale-110 rotate-0' : 'text-slate-400 -rotate-45'}`} aria-hidden="true" />
                 <span>Dark</span>
               </button>
             </div>

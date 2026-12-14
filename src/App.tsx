@@ -20,6 +20,7 @@ import { ShoppingInventoryView } from './components/ShoppingInventoryView';
 import { SidebarNav } from './components/SidebarNav';
 import { MeetingsView } from './components/MeetingsView';
 import { TaskManagerView } from './components/TaskManagerView';
+import { SaccoView } from './components/SaccoView';
 import { TopBar } from './components/TopBar';
 import { VideoCallModal } from './components/VideoCallModal';
 import {
@@ -125,6 +126,10 @@ import {
   SocialPost,
   TaskPriority,
   TaskStatus,
+  SaccoDepositEntry,
+  SaccoSavingsGoal,
+  SaccoLoanEntry,
+  SaccoLoanRepayment,
 } from './types/hub';
 import {
   addDaysToLocalDateKey,
@@ -412,11 +417,26 @@ export default function App() {
   }, [state.preferences.accentTheme]);
 
   const colorMode: ColorMode = state.preferences.colorMode === 'dark' ? 'dark' : 'light';
+  const isFirstColorModeRender = useRef(true);
 
   useEffect(() => {
     const isDark = colorMode === 'dark';
+    if (isFirstColorModeRender.current) {
+      isFirstColorModeRender.current = false;
+      document.documentElement.classList.toggle('dark', isDark);
+      document.documentElement.style.colorScheme = colorMode;
+      return;
+    }
+
+    document.documentElement.classList.add('theme-transitioning');
     document.documentElement.classList.toggle('dark', isDark);
     document.documentElement.style.colorScheme = colorMode;
+
+    const timer = window.setTimeout(() => {
+      document.documentElement.classList.remove('theme-transitioning');
+    }, 450);
+
+    return () => window.clearTimeout(timer);
   }, [colorMode]);
 
   const badges = useMemo(() => {
@@ -3939,6 +3959,247 @@ export default function App() {
     [setState, state.familyMembers, pushNotification, activeMember?.id, activeMember?.name]
   );
 
+  const handleAddSaccoDeposit = (input: {
+    memberId: string;
+    amount: number;
+    paymentMethod: SaccoDepositEntry['paymentMethod'];
+    weekNumber?: number;
+    tierLabel?: string;
+    reference?: string;
+    proofs?: ProofAttachment[];
+    notes?: string;
+  }) => {
+    const member = state.familyMembers.find((m) => m.id === input.memberId);
+    const isTreasurer = isMumMember(activeMember);
+    const isChairman = isDadMember(activeMember);
+    const autoApproved = isTreasurer || isChairman || isSysAdmin;
+
+    const newDeposit: SaccoDepositEntry = {
+      id: `sac-dep-${Date.now()}`,
+      memberId: input.memberId,
+      memberName: member?.name ?? 'Household Member',
+      amount: input.amount,
+      date: new Date().toISOString().slice(0, 10),
+      weekNumber: input.weekNumber,
+      tierLabel: input.tierLabel,
+      paymentMethod: input.paymentMethod,
+      reference: input.reference,
+      proofs: input.proofs,
+      notes: input.notes,
+      status: autoApproved ? 'Approved' : 'Pending',
+      verifiedBy: autoApproved ? activeMember?.name : undefined,
+      verifiedAt: autoApproved ? new Date().toISOString() : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      saccoDeposits: [newDeposit, ...(prev.saccoDeposits || [])],
+    }));
+    handleAddAuditLog({
+      eventType: 'SACCO_DEPOSIT_RECORDED',
+      category: 'Operations',
+      actorName: activeMember?.name ?? 'System',
+      actorId: activeMember?.id,
+      target: newDeposit.memberName,
+      description: `Recorded weekly Sacco deposit of ${input.amount} (Tier: ${input.tierLabel ?? 'Custom'}) with ${input.proofs?.length ?? 0} POP attached. Status: ${newDeposit.status}.`,
+      severity: 'success',
+    });
+  };
+
+  const handleVerifySaccoDeposit = (depositId: string, status: 'Approved' | 'Pending') => {
+    setState((prev) => ({
+      ...prev,
+      saccoDeposits: (prev.saccoDeposits || []).map((d) =>
+        d.id === depositId
+          ? {
+              ...d,
+              status,
+              verifiedBy: activeMember?.name ?? 'Sacco Executive',
+              verifiedAt: new Date().toISOString(),
+            }
+          : d
+      ),
+    }));
+  };
+
+  const handleAddSaccoGoal = (input: {
+    title: string;
+    targetAmount: number;
+    deadline?: string;
+    description?: string;
+  }) => {
+    const newGoal: SaccoSavingsGoal = {
+      id: `sac-goal-${Date.now()}`,
+      title: input.title,
+      targetAmount: input.targetAmount,
+      currentAmount: 0,
+      deadline: input.deadline,
+      description: input.description,
+      createdBy: activeMember?.name ?? 'Head of Household',
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      saccoGoals: [...(prev.saccoGoals || []), newGoal],
+    }));
+  };
+
+  const handleContributeSaccoGoal = (goalId: string, amount: number) => {
+    setState((prev) => ({
+      ...prev,
+      saccoGoals: (prev.saccoGoals || []).map((g) =>
+        g.id === goalId ? { ...g, currentAmount: g.currentAmount + amount } : g
+      ),
+    }));
+  };
+
+  const handleAddSaccoLoan = (input: {
+    amountRequested: number;
+    purpose: string;
+  }) => {
+    if (!activeMember) return;
+    const isApplicantDad = isDadMember(activeMember);
+    const requiredApproverRole: 'Sacco Chairman (Dad)' | 'Sacco Treasurer (Mum)' = isApplicantDad
+      ? 'Sacco Treasurer (Mum)'
+      : 'Sacco Chairman (Dad)';
+
+    const newLoan: SaccoLoanEntry = {
+      id: `sac-loan-${Date.now()}`,
+      memberId: activeMember.id,
+      memberName: activeMember.name,
+      memberRole: activeMember.role,
+      amountRequested: input.amountRequested,
+      amountRepaid: 0,
+      purpose: input.purpose,
+      interestRate: 0,
+      status: 'Pending Approval',
+      requiredApproverRole,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      saccoLoans: [newLoan, ...(prev.saccoLoans || [])],
+    }));
+
+    handleAddAuditLog({
+      eventType: 'SACCO_LOAN_REQUESTED',
+      category: 'Operations',
+      actorName: activeMember.name,
+      actorId: activeMember.id,
+      target: `${input.amountRequested} (0% Interest)`,
+      description: `Submitted interest-free Sacco loan request of ${input.amountRequested} for "${input.purpose}". No guarantor or fixed period required. Required Approver: ${requiredApproverRole}.`,
+      severity: 'info',
+    });
+  };
+
+  const handleRepaySaccoLoan = (
+    loanId: string,
+    input: {
+      amountPaid: number;
+      paymentMethod: SaccoLoanRepayment['paymentMethod'];
+      reference?: string;
+      proofs: ProofAttachment[];
+      notes?: string;
+    }
+  ) => {
+    const loan = state.saccoLoans?.find((l) => l.id === loanId);
+    if (!loan || input.amountPaid <= 0) return;
+
+    const prevRepaid = loan.amountRepaid ?? 0;
+    const nextRepaid = Math.min(loan.amountRequested, prevRepaid + input.amountPaid);
+    const fullyRepaid = nextRepaid >= loan.amountRequested;
+    const nowIso = new Date().toISOString();
+
+    const newRepayment: SaccoLoanRepayment = {
+      id: `sac-rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      amountPaid: input.amountPaid,
+      date: nowIso.slice(0, 10),
+      paymentMethod: input.paymentMethod,
+      reference: input.reference,
+      proofs: input.proofs,
+      notes: input.notes,
+      recordedBy: activeMember?.name ?? loan.memberName,
+      createdAt: nowIso,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      saccoLoans: (prev.saccoLoans || []).map((l) =>
+        l.id === loanId
+          ? {
+              ...l,
+              amountRepaid: nextRepaid,
+              repayments: [newRepayment, ...(l.repayments ?? [])],
+              status: fullyRepaid ? 'Repaid' : l.status,
+            }
+          : l
+      ),
+    }));
+
+    handleAddAuditLog({
+      eventType: 'SACCO_LOAN_REPAYMENT',
+      category: 'Operations',
+      actorName: activeMember?.name ?? loan.memberName,
+      actorId: activeMember?.id,
+      target: loan.memberName,
+      description: `Recorded 0% loan repayment of ${input.amountPaid} (${input.paymentMethod}) with ${input.proofs.length} proof attachment(s) on loan ${loanId} (${nextRepaid}/${loan.amountRequested} repaid).`,
+      severity: 'success',
+    });
+  };
+
+  const handleUpdateSaccoLoanStatus = (loanId: string, status: SaccoLoanEntry['status'], reason?: string) => {
+    const loan = state.saccoLoans?.find((l) => l.id === loanId);
+    if (!loan) return;
+
+    // Check approval permissions:
+    // If loan is by Household Head (Dad), must be approved by Mum (Sacco Treasurer)
+    // If loan is by other members, must be approved by Household Head (Dad / Sacco Chairman)
+    const isDad = isDadMember(activeMember);
+    const isMum = isMumMember(activeMember);
+
+    const isApplicantDad =
+      loan.memberId === 'mem-1' ||
+      loan.memberName === 'Head of Household' ||
+      loan.requiredApproverRole === 'Sacco Treasurer (Mum)';
+
+    if (isApplicantDad) {
+      if (!isMum && !isSysAdmin) {
+        reportError('Loans requested by the Household Head (Dad) can only be approved by Mum (Sacco Treasurer).');
+        return;
+      }
+    } else {
+      if (!isDad && !isSysAdmin) {
+        reportError('Loans requested by household members must be approved by the Household Head (Dad / Sacco Chairman).');
+        return;
+      }
+    }
+
+    setState((prev) => ({
+      ...prev,
+      saccoLoans: (prev.saccoLoans || []).map((l) =>
+        l.id === loanId
+          ? {
+              ...l,
+              status,
+              approvedBy: status === 'Approved' || status === 'Disbursed' ? activeMember?.name : l.approvedBy,
+              approvedAt: status === 'Approved' || status === 'Disbursed' ? new Date().toISOString() : l.approvedAt,
+              rejectionReason: status === 'Rejected' ? reason : l.rejectionReason,
+            }
+          : l
+      ),
+    }));
+
+    handleAddAuditLog({
+      eventType: 'SACCO_LOAN_STATUS_UPDATED',
+      category: 'Operations',
+      actorName: activeMember?.name ?? 'Sacco Executive',
+      actorId: activeMember?.id,
+      target: loan.memberName,
+      description: `Loan ${loanId} (${loan.amountRequested}) updated to ${status}. Approved by: ${activeMember?.name}.`,
+      severity: status === 'Rejected' ? 'warning' : 'success',
+    });
+  };
+
   const handleUpdateMeeting = useCallback((updated: MeetingEntry) => {
     setState((prev) => ({
       ...prev,
@@ -5503,6 +5764,25 @@ export default function App() {
               selectedMeetingId={focusedMeetingId}
               onSelectMeetingId={(id) => setFocusedMeetingId(id)}
               onStartVideoCall={handleStartInAppCall}
+            />
+          )}
+
+          {activeTab === 'sacco' && (
+            <SaccoView
+              members={visibleFamilyMembers}
+              activeMember={activeMember}
+              currency={state.preferences.currency}
+              deposits={state.saccoDeposits || []}
+              goals={state.saccoGoals || []}
+              loans={state.saccoLoans || []}
+              onAddDeposit={handleAddSaccoDeposit}
+              onVerifyDeposit={handleVerifySaccoDeposit}
+              onAddGoal={handleAddSaccoGoal}
+              onContributeGoal={handleContributeSaccoGoal}
+              onAddLoan={handleAddSaccoLoan}
+              onRepayLoan={handleRepaySaccoLoan}
+              onUpdateLoanStatus={handleUpdateSaccoLoanStatus}
+              onReportError={reportError}
             />
           )}
 

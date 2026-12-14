@@ -313,7 +313,7 @@ export function sanitizeMemberForFirestore(
     id: member.id.slice(0, 128),
     householdId: cleanHouseholdId,
     householdOwnerUid: ownerUid,
-    name: (member.name.trim() || (isSysAdmin ? 'System Administrator' : 'Family Member')).slice(0, 120),
+    name: (member.name.trim() || (isSysAdmin ? 'Innocent Basaliza' : 'Family Member')).slice(0, 120),
     role: isSysAdmin ? 'System Administrator' : member.role,
     email: (
       member.email.trim() ||

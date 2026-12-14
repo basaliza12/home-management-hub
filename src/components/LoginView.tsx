@@ -934,14 +934,29 @@ export function LoginView({
               type="button"
               onClick={onToggleColorMode}
               aria-label={colorMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+              className="group relative inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 shadow-2xs transition-all duration-300 hover:scale-[1.02] whitespace-nowrap shrink-0 overflow-hidden"
             >
-              {colorMode === 'dark' ? (
-                <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-              ) : (
-                <Moon className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-              )}
-              <span>{colorMode === 'dark' ? 'Light Mode' : 'Dark Mode'}</span>
+              <span className="relative flex h-4 w-4 items-center justify-center">
+                <Sun
+                  className={`absolute h-4 w-4 text-amber-500 transition-all duration-500 ease-out transform ${
+                    colorMode === 'dark'
+                      ? 'rotate-90 scale-0 opacity-0'
+                      : 'rotate-0 scale-100 opacity-100'
+                  }`}
+                  aria-hidden="true"
+                />
+                <Moon
+                  className={`absolute h-4 w-4 text-indigo-400 transition-all duration-500 ease-out transform ${
+                    colorMode === 'dark'
+                      ? 'rotate-0 scale-100 opacity-100'
+                      : '-rotate-90 scale-0 opacity-0'
+                  }`}
+                  aria-hidden="true"
+                />
+              </span>
+              <span className="transition-colors duration-300">
+                {colorMode === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              </span>
             </button>
           </div>
 

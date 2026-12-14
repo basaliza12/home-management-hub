@@ -59,7 +59,9 @@ export function ensureSystemAdminInStore(store: MultiHouseholdStore): MultiHouse
     : [
         {
           id: 'mem-admin',
-          name: 'System Administrator',
+          name: 'Innocent Basaliza',
+          firstName: 'Innocent',
+          surname: 'Basaliza',
           role: 'System Administrator',
           email: 'innocent.basaliza@homemanagementhub.local',
           accountLabel: 'sysadmin',

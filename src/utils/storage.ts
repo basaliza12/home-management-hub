@@ -22,6 +22,7 @@ import {
   RecurringBillRule,
   ShoppingItem,
   TaskPriority,
+  SaccoLoanEntry,
 } from '../types/hub';
 import { isSystemAdminMember } from './auth';
 import { createSeedDeviceSyncs } from './deviceSync';
@@ -326,12 +327,28 @@ export function deduplicateSystemAdminMembers(members: FamilyMember[]): FamilyMe
     .filter(Boolean)
     .sort()[0];
 
+  const resolvedFirstName =
+    best.firstName?.trim() && best.firstName.trim() !== 'System'
+      ? best.firstName.trim()
+      : withFirstName?.firstName?.trim() && withFirstName.firstName.trim() !== 'System'
+      ? withFirstName.firstName.trim()
+      : 'Innocent';
+  const resolvedSurname =
+    best.surname?.trim() && best.surname.trim() !== 'Administrator'
+      ? best.surname.trim()
+      : withSurname?.surname?.trim() && withSurname.surname.trim() !== 'Administrator'
+      ? withSurname.surname.trim()
+      : 'Basaliza';
+
   const retainedAdmin: FamilyMember = {
     id: 'mem-admin',
-    name: best.name?.trim() || 'System Administrator',
-    firstName: best.firstName?.trim() || withFirstName?.firstName?.trim() || undefined,
+    name:
+      !best.name?.trim() || best.name.trim() === 'System Administrator'
+        ? 'Innocent Basaliza'
+        : best.name.trim(),
+    firstName: resolvedFirstName,
     middleName: best.middleName?.trim() || withMiddleName?.middleName?.trim() || undefined,
-    surname: best.surname?.trim() || withSurname?.surname?.trim() || undefined,
+    surname: resolvedSurname,
     role: 'System Administrator',
     email: resolvedAdminEmail,
     phone: best.phone?.trim() || withPhone?.phone?.trim() || undefined,
@@ -425,12 +442,17 @@ export function normalizeHubState(
     if (isSysAdmin) {
       const trimmedEmail = m.email?.trim() ?? '';
       const sysEmailLower = trimmedEmail.toLowerCase();
+      const trimmedFirst = m.firstName?.trim() ?? '';
+      const trimmedSurname = m.surname?.trim() ?? '';
       return {
         id: m.id,
-        name: m.name?.trim() || 'System Administrator',
-        firstName: m.firstName,
-        middleName: m.middleName,
-        surname: m.surname,
+        name:
+          !m.name?.trim() || m.name.trim() === 'System Administrator'
+            ? 'Innocent Basaliza'
+            : m.name.trim(),
+        firstName: trimmedFirst && trimmedFirst !== 'System' ? trimmedFirst : 'Innocent',
+        middleName: m.middleName?.trim() || undefined,
+        surname: trimmedSurname && trimmedSurname !== 'Administrator' ? trimmedSurname : 'Basaliza',
         role: 'System Administrator',
         email:
           !trimmedEmail ||
@@ -639,6 +661,25 @@ export function normalizeHubState(
       meetings: Array.isArray(parsed.meetings)
         ? parsed.meetings
         : defaults.meetings ?? [],
+      saccoDeposits: Array.isArray(parsed.saccoDeposits)
+        ? parsed.saccoDeposits
+        : defaults.saccoDeposits ?? [],
+      saccoGoals: Array.isArray(parsed.saccoGoals)
+        ? parsed.saccoGoals
+        : defaults.saccoGoals ?? [],
+      saccoLoans: Array.isArray(parsed.saccoLoans)
+        ? parsed.saccoLoans.map((l) => ({
+            ...l,
+            interestRate: 0,
+            amountRepaid: typeof l.amountRepaid === 'number' ? l.amountRepaid : l.status === 'Repaid' ? l.amountRequested : 0,
+            repayments: Array.isArray(l.repayments) ? l.repayments : [],
+            requiredApproverRole:
+              l.requiredApproverRole ??
+              (l.memberId === 'mem-1' || l.memberName === 'Head of Household'
+                ? 'Sacco Treasurer (Mum)'
+                : 'Sacco Chairman (Dad)'),
+          }))
+        : defaults.saccoLoans ?? [],
       preferences: {
         householdId: resolvedHouseholdId,
         currency: parsed.preferences?.currency ?? 'UGX',

@@ -494,6 +494,98 @@ export interface HouseholdAdminResolution {
   adminMember: FamilyMember;
 }
 
+export interface SaccoDepositEntry {
+  id: string;
+  memberId: string;
+  memberName: string;
+  amount: number;
+  date: string;
+  weekNumber?: number;
+  tierLabel?: string;
+  paymentMethod: 'Cash' | 'Mobile Money' | 'Bank Transfer' | 'Savings Deduction';
+  reference?: string;
+  proofs?: ProofAttachment[];
+  notes?: string;
+  status: 'Approved' | 'Pending';
+  verifiedBy?: string;
+  verifiedAt?: string;
+  createdAt: string;
+}
+
+export interface SaccoSavingsGoal {
+  id: string;
+  title: string;
+  targetAmount: number;
+  currentAmount: number;
+  deadline?: string;
+  description?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface SaccoLoanRepayment {
+  id: string;
+  amountPaid: number;
+  date: string;
+  paymentMethod: 'Cash' | 'Mobile Money' | 'Bank Transfer' | 'Wallet Deduction';
+  reference?: string;
+  proofs: ProofAttachment[];
+  notes?: string;
+  recordedBy: string;
+  createdAt: string;
+}
+
+export interface SaccoLoanEntry {
+  id: string;
+  memberId: string;
+  memberName: string;
+  memberRole?: string;
+  amountRequested: number;
+  amountRepaid?: number;
+  repayments?: SaccoLoanRepayment[];
+  purpose: string;
+  interestRate: number; // 0% interest-free
+  repaymentPeriodMonths?: number; // Optional - flexible / open-ended
+  monthlyInstallment?: number; // Optional
+  status: 'Pending Approval' | 'Approved' | 'Disbursed' | 'Repaid' | 'Rejected';
+  guarantorMemberId?: string; // Optional - no guarantor required
+  guarantorName?: string;
+  requiredApproverRole: 'Sacco Chairman (Dad)' | 'Sacco Treasurer (Mum)';
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
+  createdAt: string;
+}
+
+export interface SaccoMemberWallet {
+  memberId: string;
+  memberName: string;
+  memberRole: string;
+  walletNumber: string;
+  availableBalance: number;
+  pendingBalance: number;
+  totalLifetimeDeposited: number;
+  activeLoanBalance: number;
+  netSavings: number;
+  weeklyStreak: number;
+  preferredTier?: string;
+  lastDepositDate?: string;
+}
+
+export interface SaccoWalletTransaction {
+  id: string;
+  memberId: string;
+  memberName: string;
+  type: 'Weekly Deposit' | 'Loan Disbursement' | 'Loan Repayment' | 'Emergency Withdrawal';
+  amount: number;
+  date: string;
+  status: 'Completed' | 'Pending Verification';
+  reference?: string;
+  proofAttachment?: ProofAttachment;
+  notes?: string;
+  createdAt: string;
+}
+
 export interface HubState {
   familyMembers: FamilyMember[];
   announcements: FamilyAnnouncement[];
@@ -517,6 +609,9 @@ export interface HubState {
   inventory: InventoryItem[];
   socialPosts?: SocialPost[];
   meetings?: MeetingEntry[];
+  saccoDeposits?: SaccoDepositEntry[];
+  saccoGoals?: SaccoSavingsGoal[];
+  saccoLoans?: SaccoLoanEntry[];
   preferences: HubPreferences;
   lastCycleSyncAt: string;
   lastSyncedAt?: string;
@@ -627,6 +722,7 @@ export type ActiveTab =
   | 'tasks'
   | 'calendar'
   | 'meetings'
+  | 'sacco'
   | 'ledger'
   | 'analytics'
   | 'calculator'
@@ -634,3 +730,4 @@ export type ActiveTab =
   | 'settings'
   | 'backup'
   | 'admin';
+
