@@ -47,6 +47,8 @@ interface SidebarNavProps {
     pendingBills: number;
     openTasks: number;
     lowStock: number;
+    saccoDueCount: number;
+    saccoSelfDue: boolean;
   };
 }
 
@@ -56,6 +58,7 @@ interface NavItemConfig {
   icon: typeof Home;
   iconColorClass: string;
   badgeCount?: number;
+  reminderLabel?: string;
 }
 
 export const ACCENT_THEME_OPTIONS: {
@@ -114,6 +117,11 @@ export function SidebarNav({
           label: 'Home Sacco & Savings',
           icon: PiggyBank,
           iconColorClass: 'text-amber-700',
+          reminderLabel: badges.saccoSelfDue
+            ? 'Due'
+            : badges.saccoDueCount > 0 && canSeeAdminTabs
+            ? `${badges.saccoDueCount} due`
+            : undefined,
         },
         {
           id: 'mailbox',
@@ -268,16 +276,29 @@ export function SidebarNav({
                       />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
+                    {item.reminderLabel ? (
                       <span
-                        className={`font-mono tabular-nums text-[11px] shrink-0 ${
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${
                           isActive
-                            ? 'text-teal-100'
-                            : 'text-slate-500 dark:text-slate-400 font-semibold'
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800'
                         }`}
                       >
-                        {item.badgeCount}
+                        {item.reminderLabel}
                       </span>
+                    ) : (
+                      typeof item.badgeCount === 'number' &&
+                      item.badgeCount > 0 && (
+                        <span
+                          className={`font-mono tabular-nums text-[11px] shrink-0 ${
+                            isActive
+                              ? 'text-teal-100'
+                              : 'text-slate-500 dark:text-slate-400 font-semibold'
+                          }`}
+                        >
+                          {item.badgeCount}
+                        </span>
+                      )
                     )}
                   </button>
                 );

@@ -3,6 +3,7 @@ import {
   MemberNotification,
   MemberNotificationPrefs,
   NotificationCategory,
+  SaccoDepositEntry,
 } from '../types/hub';
 
 export const NOTIFICATION_CATEGORY_META: Record<
@@ -13,6 +14,7 @@ export const NOTIFICATION_CATEGORY_META: Record<
   request: { label: 'Household Requests & Shopping', emoji: '📋' },
   bill: { label: 'Bills & Utilities', emoji: '🧾' },
   budget: { label: 'Monthly Budget Alerts (>80%)', emoji: '💰' },
+  sacco: { label: 'Sacco Weekly Deposit Reminders', emoji: '🏦' },
   meal: { label: 'Meal Plans & Validation', emoji: '🍽️' },
   task: { label: 'Household Tasks', emoji: '✅' },
   calendar: { label: 'Calendar & Birthdays', emoji: '📅' },
@@ -31,6 +33,7 @@ export function createDefaultNotificationPrefs(): MemberNotificationPrefs {
       request: true,
       bill: true,
       budget: true,
+      sacco: true,
       meal: true,
       task: true,
       calendar: true,
@@ -160,4 +163,60 @@ export function formatRelativeNotificationTime(isoString: string): string {
   const diffDays = Math.floor(diffHrs / 24);
   if (diffDays < 7) return `${diffDays}d ago`;
   return new Date(isoString).toLocaleDateString();
+}
+
+export function getSaccoIsoWeekInfo(date = new Date()): {
+  weekNumber: number;
+  isoYear: number;
+  weekKey: string;
+} {
+  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const isoYear = d.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const weekNumber = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return {
+    weekNumber,
+    isoYear,
+    weekKey: `${isoYear}-W${String(weekNumber).padStart(2, '0')}`,
+  };
+}
+
+export function getDepositStatusForSaccoWeek(
+  memberId: string,
+  deposits: SaccoDepositEntry[],
+  weekNumber: number,
+  isoYear: number
+): 'Approved' | 'Pending' | 'Missing' {
+  const matching = deposits.filter((d) => {
+    if (d.memberId !== memberId) return false;
+    const depDate = new Date(`${d.date}T00:00:00`);
+    const info = Number.isNaN(depDate.getTime())
+      ? { weekNumber: d.weekNumber ?? 0, isoYear }
+      : getSaccoIsoWeekInfo(depDate);
+    const depWeek = d.weekNumber ?? info.weekNumber;
+    const depYear = Number(d.date.slice(0, 4)) || info.isoYear;
+    return depWeek === weekNumber && (depYear === isoYear || info.isoYear === isoYear);
+  });
+  if (matching.some((d) => d.status === 'Approved')) return 'Approved';
+  if (matching.some((d) => d.status === 'Pending')) return 'Pending';
+  return 'Missing';
+}
+
+export function getMembersMissingWeeklySaccoDeposit(
+  members: FamilyMember[],
+  deposits: SaccoDepositEntry[],
+  date = new Date()
+): {
+  weekNumber: number;
+  isoYear: number;
+  weekKey: string;
+  missingMembers: FamilyMember[];
+} {
+  const { weekNumber, isoYear, weekKey } = getSaccoIsoWeekInfo(date);
+  const missingMembers = members.filter(
+    (m) => getDepositStatusForSaccoWeek(m.id, deposits, weekNumber, isoYear) === 'Missing'
+  );
+  return { weekNumber, isoYear, weekKey, missingMembers };
 }

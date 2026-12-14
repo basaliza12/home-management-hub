@@ -82,7 +82,10 @@ import {
 import {
   createDefaultNotificationPrefs,
   getBrowserNotificationPermission,
+  getDepositStatusForSaccoWeek,
   getEffectiveNotificationPrefs,
+  getMembersMissingWeeklySaccoDeposit,
+  getSaccoIsoWeekInfo,
   isNotificationVisibleToMember,
   NOTIFICATION_CATEGORY_META,
   requestBrowserNotificationPermission,
@@ -445,6 +448,15 @@ export default function App() {
     const todayKey = toLocalDateKey(now);
     const viewerId = activeMember?.id ?? activeMemberId;
     const isAdminViewer = Boolean(activeMember?.isAdmin);
+    const saccoDeposits = state.saccoDeposits || [];
+    const { weekNumber: saccoWeekNum, isoYear: saccoIsoYear, missingMembers: saccoMissing } =
+      getMembersMissingWeeklySaccoDeposit(visibleFamilyMembers, saccoDeposits, now);
+    const saccoSelfDue = Boolean(
+      activeMember &&
+        !isSystemAdminMember(activeMember) &&
+        getDepositStatusForSaccoWeek(activeMember.id, saccoDeposits, saccoWeekNum, saccoIsoYear) ===
+          'Missing'
+    );
     return {
       unreadMessages: state.messages.filter(
         (m) =>
@@ -463,8 +475,10 @@ export default function App() {
       ).length,
       openTasks: state.tasks.filter((t) => t.status !== 'Done').length,
       lowStock: state.inventory.filter((i) => i.quantity <= i.minThreshold).length,
+      saccoDueCount: saccoMissing.length,
+      saccoSelfDue,
     };
-  }, [state, activeMember?.id, activeMember?.isAdmin, activeMemberId]);
+  }, [state, activeMember, activeMemberId, visibleFamilyMembers]);
 
   const dismissToastNotification = useCallback((id: string) => {
     setToastNotifications((prev) => prev.filter((t) => t.id !== id));
@@ -1136,21 +1150,23 @@ export default function App() {
     };
   }, []);
 
-  // Surface newly synced unread 3-day bill reminders addressed to the signed-in member as in-app push toasts
+  // Surface newly synced unread 3-day bill & weekly Sacco tier reminders addressed to the signed-in member as in-app + browser push notifications
   useEffect(() => {
     if (!authenticatedMemberId || !activeMember) return;
-    const unreadBillReminders = state.notifications.filter(
+    const unreadAlerts = state.notifications.filter(
       (n) =>
-        n.category === 'bill' &&
-        Boolean(n.dedupeKey?.startsWith('bill-remind-me-3d-')) &&
+        ((n.category === 'bill' && Boolean(n.dedupeKey?.startsWith('bill-remind-me-3d-'))) ||
+          (n.category === 'sacco' &&
+            (Boolean(n.dedupeKey?.startsWith('sacco-weekly-tier-')) ||
+              Boolean(n.dedupeKey?.startsWith('sacco-weekly-nudge-'))))) &&
         !n.readByMemberIds.includes(activeMember.id) &&
         !toastDispatchedIdsRef.current.has(n.id) &&
         isNotificationVisibleToMember(n, activeMember)
     );
-    if (unreadBillReminders.length === 0) return;
+    if (unreadAlerts.length === 0) return;
 
     const prefs = getEffectiveNotificationPrefs(activeMember);
-    unreadBillReminders.forEach((n, idx) => {
+    unreadAlerts.forEach((n, idx) => {
       toastDispatchedIdsRef.current.add(n.id);
       if (idx > 1) return;
       if (prefs.browserPush) {
@@ -1370,6 +1386,57 @@ export default function App() {
     state.notifications,
     state.preferences.currency,
     state.preferences.categoryAlertThresholds,
+    pushNotification,
+  ]);
+
+  // Automated Weekly Sacco Push Notifications: remind household members who haven't logged their weekly deposit tier
+  const dispatchedSaccoReminderKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!authenticatedMemberId) return;
+
+    const deposits = state.saccoDeposits || [];
+    const { weekNumber, weekKey, missingMembers } = getMembersMissingWeeklySaccoDeposit(
+      visibleFamilyMembers,
+      deposits,
+      new Date()
+    );
+
+    if (missingMembers.length === 0) return;
+
+    missingMembers.forEach((member) => {
+      const dedupeKey = `sacco-weekly-tier-${weekKey}-${member.id}`;
+      if (
+        dispatchedSaccoReminderKeysRef.current.has(dedupeKey) ||
+        state.notifications.some((n) => n.dedupeKey === dedupeKey)
+      ) {
+        return;
+      }
+      dispatchedSaccoReminderKeysRef.current.add(dedupeKey);
+
+      const lastDeposit = deposits
+        .filter((d) => d.memberId === member.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+      const tierHint = lastDeposit
+        ? ` Your last logged tier was ${lastDeposit.tierLabel ?? formatMoney(lastDeposit.amount, state.preferences.currency)}.`
+        : ' Choose a weekly tier between UGX 5,000 and UGX 50,000.';
+
+      pushNotification({
+        category: 'sacco',
+        title: `Week ${weekNumber} Sacco Tier Reminder`,
+        message: `${member.name}, your Week ${weekNumber} Sacco deposit has not been logged yet.${tierHint} Attach your POP in the Home Sacco tab.`,
+        targetTab: 'sacco',
+        recipientMemberIds: [member.id],
+        actorName: 'Home Sacco Reminder',
+        dedupeKey,
+      });
+    });
+  }, [
+    authenticatedMemberId,
+    reminderDayKey,
+    visibleFamilyMembers,
+    state.saccoDeposits,
+    state.notifications,
+    state.preferences.currency,
     pushNotification,
   ]);
 
@@ -3991,9 +4058,18 @@ export default function App() {
       verifiedAt: autoApproved ? new Date().toISOString() : undefined,
       createdAt: new Date().toISOString(),
     };
+    const depositWeekKey = getSaccoIsoWeekInfo(new Date()).weekKey;
     setState((prev) => ({
       ...prev,
       saccoDeposits: [newDeposit, ...(prev.saccoDeposits || [])],
+      notifications: prev.notifications.map((n) =>
+        n.category === 'sacco' &&
+        n.dedupeKey?.includes(depositWeekKey) &&
+        (n.recipientMemberIds === 'all' || n.recipientMemberIds.includes(input.memberId)) &&
+        !n.readByMemberIds.includes(input.memberId)
+          ? { ...n, readByMemberIds: [...n.readByMemberIds, input.memberId] }
+          : n
+      ),
     }));
     handleAddAuditLog({
       eventType: 'SACCO_DEPOSIT_RECORDED',
@@ -4003,6 +4079,43 @@ export default function App() {
       target: newDeposit.memberName,
       description: `Recorded weekly Sacco deposit of ${input.amount} (Tier: ${input.tierLabel ?? 'Custom'}) with ${input.proofs?.length ?? 0} POP attached. Status: ${newDeposit.status}.`,
       severity: 'success',
+    });
+  };
+
+  const handleSendSaccoWeeklyReminders = (targetMemberId?: string) => {
+    const deposits = state.saccoDeposits || [];
+    const { weekNumber, weekKey, missingMembers } = getMembersMissingWeeklySaccoDeposit(
+      visibleFamilyMembers,
+      deposits,
+      new Date()
+    );
+    const recipients = targetMemberId
+      ? missingMembers.filter((m) => m.id === targetMemberId)
+      : missingMembers;
+
+    if (recipients.length === 0) return;
+
+    const stamp = Date.now();
+    recipients.forEach((member) => {
+      pushNotification({
+        category: 'sacco',
+        title: `Week ${weekNumber} Sacco Tier Reminder`,
+        message: `${member.name}, please log your Week ${weekNumber} Sacco deposit tier (UGX 5,000–50,000) with Proof of Payment.`,
+        targetTab: 'sacco',
+        recipientMemberIds: [member.id],
+        actorName: activeMember?.name ?? 'Sacco Executive',
+        dedupeKey: `sacco-weekly-nudge-${weekKey}-${member.id}-${stamp}`,
+      });
+    });
+
+    handleAddAuditLog({
+      eventType: 'SACCO_WEEKLY_REMINDER_PUSHED',
+      category: 'Operations',
+      actorName: activeMember?.name ?? 'Sacco Executive',
+      actorId: activeMember?.id,
+      target: targetMemberId ? recipients[0]?.name ?? 'Member' : `${recipients.length} members`,
+      description: `Sent Week ${weekNumber} Sacco deposit tier push reminders to ${recipients.map((r) => r.name).join(', ')}.`,
+      severity: 'info',
     });
   };
 
@@ -5775,6 +5888,10 @@ export default function App() {
               deposits={state.saccoDeposits || []}
               goals={state.saccoGoals || []}
               loans={state.saccoLoans || []}
+              notifications={state.notifications}
+              browserNotificationPermission={browserNotificationPermission}
+              onEnableBrowserNotifications={handleEnableBrowserNotifications}
+              onSendWeeklyReminders={handleSendSaccoWeeklyReminders}
               onAddDeposit={handleAddSaccoDeposit}
               onVerifyDeposit={handleVerifySaccoDeposit}
               onAddGoal={handleAddSaccoGoal}

@@ -99,6 +99,7 @@ export type NotificationCategory =
   | 'request'
   | 'bill'
   | 'budget'
+  | 'sacco'
   | 'meal'
   | 'task'
   | 'calendar'

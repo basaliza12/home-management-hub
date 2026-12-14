@@ -1,7 +1,10 @@
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Bell,
+  BellRing,
   BookOpen,
+  Calculator,
   Calendar,
   Check,
   CheckCircle2,
@@ -16,6 +19,7 @@ import {
   History,
   LayoutGrid,
   Paperclip,
+  PartyPopper,
   PiggyBank,
   Plus,
   Printer,
@@ -23,15 +27,17 @@ import {
   Search,
   ShieldCheck,
   Target,
+  Trophy,
   Upload,
   Wallet,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isDadMember, isMumMember } from '../data/householdCatalog';
 import {
   CurrencyCode,
   FamilyMember,
+  MemberNotification,
   ProofAttachment,
   SaccoDepositEntry,
   SaccoLoanEntry,
@@ -40,6 +46,10 @@ import {
   SaccoSavingsGoal,
   SaccoWalletTransaction,
 } from '../types/hub';
+import {
+  getDepositStatusForSaccoWeek,
+  getSaccoIsoWeekInfo,
+} from '../utils/notifications';
 import { formatMoney } from '../utils/storage';
 import { MemberAvatar } from './MemberAvatar';
 
@@ -50,6 +60,10 @@ interface SaccoViewProps {
   deposits?: SaccoDepositEntry[];
   goals?: SaccoSavingsGoal[];
   loans?: SaccoLoanEntry[];
+  notifications?: MemberNotification[];
+  browserNotificationPermission?: NotificationPermission | 'unsupported';
+  onEnableBrowserNotifications?: () => Promise<NotificationPermission | 'unsupported'>;
+  onSendWeeklyReminders?: (targetMemberId?: string) => void;
   onAddDeposit: (input: {
     memberId: string;
     amount: number;
@@ -263,6 +277,157 @@ function SaccoWidget({
   );
 }
 
+interface ConfettiParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  w: number;
+  h: number;
+  rotation: number;
+  vRot: number;
+  color: string;
+  opacity: number;
+  shape: 'rect' | 'circle' | 'ribbon';
+  wobblePhase: number;
+}
+
+const CONFETTI_COLORS = [
+  '#d97706', // amber gold
+  '#0f766e', // sacco teal
+  '#10b981', // emerald
+  '#f59e0b', // bright gold
+  '#4f46e5', // indigo
+  '#ec4899', // festive rose
+  '#06b6d4', // cyan
+];
+
+function ConfettiBurstOverlay({ burstKey }: { burstKey: number }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    if (burstKey <= 0) return;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const resize = () => {
+      canvas.width = window.innerWidth * dpr;
+      canvas.height = window.innerHeight * dpr;
+      canvas.style.width = `${window.innerWidth}px`;
+      canvas.style.height = `${window.innerHeight}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    window.addEventListener('resize', resize);
+
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const particles: ConfettiParticle[] = [];
+
+    const spawnCannon = (originX: number, originY: number, angleCenter: number, count: number) => {
+      for (let i = 0; i < count; i++) {
+        const angle = angleCenter + (Math.random() - 0.5) * 0.95;
+        const speed = 7 + Math.random() * 11;
+        const shapes: ConfettiParticle['shape'][] = ['rect', 'circle', 'ribbon'];
+        particles.push({
+          x: originX,
+          y: originY,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 2,
+          w: 6 + Math.random() * 6,
+          h: 4 + Math.random() * 8,
+          rotation: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.24,
+          color: CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)],
+          opacity: 1,
+          shape: shapes[Math.floor(Math.random() * shapes.length)],
+          wobblePhase: Math.random() * Math.PI * 2,
+        });
+      }
+    };
+
+    // Dual lower-corner cannons + center celebratory shower
+    spawnCannon(W * 0.18, H * 0.78, -Math.PI * 0.35, 55);
+    spawnCannon(W * 0.82, H * 0.78, -Math.PI * 0.65, 55);
+    spawnCannon(W * 0.5, H * 0.35, -Math.PI * 0.5, 45);
+
+    let rafId = 0;
+    const startTime = performance.now();
+
+    const render = (now: number) => {
+      const elapsed = now - startTime;
+      ctx.clearRect(0, 0, W, H);
+
+      let alive = 0;
+      for (const p of particles) {
+        p.vy += 0.24; // gravity
+        p.vx *= 0.988; // air drag
+        p.vy *= 0.992;
+        p.wobblePhase += 0.12;
+        p.x += p.vx + Math.sin(p.wobblePhase) * 0.6;
+        p.y += p.vy;
+        p.rotation += p.vRot;
+
+        if (elapsed > 1900) {
+          p.opacity = Math.max(0, p.opacity - 0.025);
+        }
+
+        if (p.opacity > 0.01 && p.y < H + 40) {
+          alive++;
+          ctx.save();
+          ctx.globalAlpha = p.opacity;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rotation);
+          ctx.fillStyle = p.color;
+
+          if (p.shape === 'circle') {
+            ctx.beginPath();
+            ctx.arc(0, 0, p.w * 0.42, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (p.shape === 'ribbon') {
+            ctx.fillRect(-p.w * 0.7, -p.h * 0.22, p.w * 1.4, p.h * 0.44);
+          } else {
+            ctx.fillRect(-p.w * 0.5, -p.h * 0.5, p.w, p.h);
+          }
+          ctx.restore();
+        }
+      }
+
+      if (alive > 0 && elapsed < 4200) {
+        rafId = requestAnimationFrame(render);
+      } else {
+        ctx.clearRect(0, 0, W, H);
+      }
+    };
+
+    rafId = requestAnimationFrame(render);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+  }, [burstKey]);
+
+  if (burstKey <= 0) return null;
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-0 z-[100]"
+    />
+  );
+}
+
 export function SaccoView({
   members,
   activeMember,
@@ -270,6 +435,10 @@ export function SaccoView({
   deposits = [],
   goals = [],
   loans = [],
+  notifications = [],
+  browserNotificationPermission = 'default',
+  onEnableBrowserNotifications,
+  onSendWeeklyReminders,
   onAddDeposit,
   onVerifyDeposit,
   onAddGoal,
@@ -279,7 +448,8 @@ export function SaccoView({
   onUpdateLoanStatus,
   onReportError,
 }: SaccoViewProps) {
-  const currentCalWeek = useMemo(() => getWeekNumber(new Date()), []);
+  const currentWeekInfo = useMemo(() => getSaccoIsoWeekInfo(new Date()), []);
+  const currentCalWeek = currentWeekInfo.weekNumber;
   const [subTab, setSubTab] = useState<
     'all' | 'wallets' | 'weekly-savings' | 'loans' | 'goals' | 'articles' | 'history'
   >('all');
@@ -345,6 +515,53 @@ export function SaccoView({
   const [articlesSearch, setArticlesSearch] = useState('');
   const [expandedArticle, setExpandedArticle] = useState<number | null>(null);
 
+  // Celebratory Confetti State for Achieved Goals
+  const [confettiBurstKey, setConfettiBurstKey] = useState(0);
+  const [achievedGoalBanner, setAchievedGoalBanner] = useState<{
+    title: string;
+    targetAmount: number;
+  } | null>(null);
+  const prevGoalCompletedRef = useRef<Record<string, boolean> | null>(null);
+
+  const triggerGoalCelebration = useCallback((goal: SaccoSavingsGoal) => {
+    setConfettiBurstKey((k) => k + 1);
+    setAchievedGoalBanner({
+      title: goal.title,
+      targetAmount: goal.targetAmount,
+    });
+  }, []);
+
+  useEffect(() => {
+    const currentStatusMap: Record<string, boolean> = {};
+    for (const g of goals) {
+      currentStatusMap[g.id] = g.targetAmount > 0 && g.currentAmount >= g.targetAmount;
+    }
+
+    if (prevGoalCompletedRef.current === null) {
+      prevGoalCompletedRef.current = currentStatusMap;
+      return;
+    }
+
+    const newlyCompleted = goals.find(
+      (g) =>
+        g.targetAmount > 0 &&
+        g.currentAmount >= g.targetAmount &&
+        !prevGoalCompletedRef.current?.[g.id]
+    );
+    prevGoalCompletedRef.current = currentStatusMap;
+
+    if (newlyCompleted) {
+      triggerGoalCelebration(newlyCompleted);
+    }
+  }, [goals, triggerGoalCelebration]);
+
+  // Quick Loan Repayment Estimator Calculator State (0% Interest-Free)
+  const [estPrincipal, setEstPrincipal] = useState<string>('250000');
+  const [estMode, setEstMode] = useState<'by-installment' | 'by-duration'>('by-installment');
+  const [estCadence, setEstCadence] = useState<'weekly' | 'monthly'>('weekly');
+  const [estInstallment, setEstInstallment] = useState<string>('25000');
+  const [estPeriods, setEstPeriods] = useState<number>(10);
+
   // Key Member Roles
   const dadMember = useMemo(() => members.find((m) => isDadMember(m)), [members]);
   const mumMember = useMemo(() => members.find((m) => isMumMember(m)), [members]);
@@ -353,6 +570,46 @@ export function SaccoView({
   const isCurrentActiveMum = isMumMember(activeMember);
   const isSysAdmin = activeMember?.role === 'System Administrator';
   const canInspectOtherReports = isCurrentActiveDad || isCurrentActiveMum || isSysAdmin;
+
+  // Weekly Sacco Tier Compliance & Push Reminder Status
+  const [reminderPushNotice, setReminderPushNotice] = useState<string | null>(null);
+  const memberWeekStatusMap = useMemo(() => {
+    const map: Record<string, 'Approved' | 'Pending' | 'Missing'> = {};
+    for (const m of members) {
+      map[m.id] = getDepositStatusForSaccoWeek(
+        m.id,
+        deposits,
+        currentWeekInfo.weekNumber,
+        currentWeekInfo.isoYear
+      );
+    }
+    return map;
+  }, [members, deposits, currentWeekInfo.weekNumber, currentWeekInfo.isoYear]);
+
+  const missingWeeklyMembers = useMemo(
+    () => members.filter((m) => memberWeekStatusMap[m.id] === 'Missing'),
+    [members, memberWeekStatusMap]
+  );
+
+  const isActiveMemberMissingThisWeek = Boolean(
+    activeMember && !isSysAdmin && memberWeekStatusMap[activeMember.id] === 'Missing'
+  );
+
+  const pushedWeekMemberIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const n of notifications) {
+      if (
+        n.category === 'sacco' &&
+        n.dedupeKey &&
+        n.dedupeKey.includes(currentWeekInfo.weekKey)
+      ) {
+        if (Array.isArray(n.recipientMemberIds)) {
+          n.recipientMemberIds.forEach((id) => set.add(id));
+        }
+      }
+    }
+    return set;
+  }, [notifications, currentWeekInfo.weekKey]);
 
   // Individual Sacco Member Wallets computation
   const memberWallets = useMemo<SaccoMemberWallet[]>(() => {
@@ -451,6 +708,59 @@ export function SaccoView({
       ? selectedWalletMemberId
       : activeMember?.id ?? members[0]?.id ?? '';
   const inspectedWallet = walletByMemberId[activeInspectedWalletId];
+
+  const loanEstimate = useMemo(() => {
+    const principal = Math.max(0, Number(estPrincipal) || 0);
+    const maxCreditCapacity = mySavings * 3;
+    const withinCreditLimit = principal === 0 || principal <= maxCreditCapacity || Boolean(activeMember?.isAdmin) || isCurrentActiveDad;
+    const additionalSavingsNeeded =
+      principal > maxCreditCapacity ? Math.ceil((principal - maxCreditCapacity) / 3) : 0;
+
+    let installment = 0;
+    let totalInstallments = 0;
+    let finalInstallment = 0;
+
+    if (principal > 0) {
+      if (estMode === 'by-installment') {
+        const rawInst = Math.max(1000, Number(estInstallment) || 0);
+        installment = Math.min(principal, rawInst);
+        totalInstallments = Math.max(1, Math.ceil(principal / installment));
+        const rem = principal - installment * (totalInstallments - 1);
+        finalInstallment = rem > 0 ? rem : installment;
+      } else {
+        totalInstallments = Math.max(1, estPeriods);
+        installment = Math.ceil(principal / totalInstallments);
+        const rem = principal - installment * (totalInstallments - 1);
+        finalInstallment = rem > 0 ? rem : installment;
+      }
+    }
+
+    const totalDays = estCadence === 'weekly' ? totalInstallments * 7 : totalInstallments * 30;
+    const payoffDate = new Date(Date.now() + totalDays * 86400000);
+    const payoffDateLabel =
+      principal > 0
+        ? payoffDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+        : '—';
+
+    const capacityRatioPct =
+      maxCreditCapacity > 0
+        ? Math.min(100, Math.round((principal / maxCreditCapacity) * 100))
+        : principal > 0
+        ? 100
+        : 0;
+
+    return {
+      principal,
+      installment,
+      totalInstallments,
+      finalInstallment,
+      payoffDateLabel,
+      maxCreditCapacity,
+      withinCreditLimit,
+      additionalSavingsNeeded,
+      capacityRatioPct,
+    };
+  }, [estPrincipal, estMode, estCadence, estInstallment, estPeriods, mySavings, activeMember, isCurrentActiveDad]);
 
   const inspectedWalletTransactions = useMemo<SaccoWalletTransaction[]>(() => {
     if (!activeInspectedWalletId) return [];
@@ -1062,6 +1372,7 @@ export function SaccoView({
 
   return (
     <div className="space-y-6">
+      <ConfettiBurstOverlay burstKey={confettiBurstKey} />
       {/* Executive Leadership Banner */}
       <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-r from-amber-50 via-teal-50/40 to-slate-50 dark:border-amber-900/60 dark:from-slate-900 dark:via-amber-950/20 dark:to-slate-900 p-5 shadow-xs">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1196,6 +1507,101 @@ export function SaccoView({
         </div>
       )}
 
+      {reminderPushNotice && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-200 animate-fadeIn">
+          {reminderPushNotice}
+        </div>
+      )}
+
+      {/* ACTIVE MEMBER WEEKLY DEPOSIT TIER REMINDER BANNER */}
+      {isActiveMemberMissingThisWeek && activeMember && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50/70 to-amber-50 p-4 shadow-xs dark:border-amber-800 dark:from-amber-950/60 dark:via-slate-900 dark:to-amber-950/40 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-600 text-white shrink-0">
+              <BellRing className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Week {currentCalWeek} Sacco Deposit Reminder
+                </p>
+                <span className="rounded-md bg-amber-200/80 dark:bg-amber-900/80 px-2 py-0.5 text-[10px] font-bold text-amber-950 dark:text-amber-200">
+                  Tier Due
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-700 dark:text-slate-300">
+                {activeMember.name}, you haven&apos;t logged your Week {currentCalWeek} savings tier (UGX 5,000–50,000) with Proof of Payment yet.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {[5000, 20000, 50000].map((quickAmt) => (
+              <button
+                key={quickAmt}
+                type="button"
+                onClick={() => {
+                  setSelectedTier(quickAmt);
+                  setIsCustomTier(false);
+                  setDepositWeek(currentCalWeek);
+                  setDepositModalOpen(true);
+                }}
+                className="rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 transition-colors"
+              >
+                {formatMoney(quickAmt, currency)}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setDepositWeek(currentCalWeek);
+                setDepositModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors shadow-xs"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Log Week {currentCalWeek} POP</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {achievedGoalBanner && (
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-2xl border border-emerald-300 bg-gradient-to-r from-emerald-50 via-amber-50/70 to-teal-50 px-4 py-3.5 text-emerald-950 shadow-sm dark:border-emerald-800 dark:from-emerald-950/70 dark:via-amber-950/30 dark:to-teal-950/50 dark:text-emerald-100">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white shrink-0">
+              <Trophy className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-xs sm:text-sm font-bold">
+                Savings Goal Achieved: {achievedGoalBanner.title}
+              </p>
+              <p className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                100% of the {formatMoney(achievedGoalBanner.targetAmount, currency)} household target has been reached!
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfettiBurstKey((k) => k + 1)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors"
+            >
+              <PartyPopper className="h-3.5 w-3.5" />
+              <span>Replay Confetti</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAchievedGoalBanner(null)}
+              aria-label="Dismiss goal celebration banner"
+              className="rounded-lg border border-emerald-300 dark:border-emerald-700 px-2.5 py-1.5 text-[11px] font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* KPI STAT WIDGETS ROW (Animated Currency & Progress Bars) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs transition-all duration-300 hover:scale-[1.01] hover:shadow-lg space-y-2.5">
@@ -1309,8 +1715,13 @@ export function SaccoView({
             }`}
           >
             <span>{tab.label}</span>
+            {tab.id === 'weekly-savings' && missingWeeklyMembers.length > 0 && (
+              <span className="rounded-md bg-amber-100 dark:bg-amber-950/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-300">
+                {missingWeeklyMembers.length} Due
+              </span>
+            )}
             {tab.id === 'weekly-savings' && pendingDepositsCount > 0 && (
-              <span className="rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
+              <span className="rounded-md bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
                 {pendingDepositsCount} POP
               </span>
             )}
@@ -1329,9 +1740,21 @@ export function SaccoView({
               icon={<Wallet className="h-5 w-5" />}
               iconClassName="bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
               badge={
-                <span className="rounded-md bg-teal-100 dark:bg-teal-950/70 px-2 py-0.5 text-[10px] font-bold text-teal-800 dark:text-teal-300">
-                  {myWallet.weeklyStreak} / 52 Weeks
-                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="rounded-md bg-teal-100 dark:bg-teal-950/70 px-2 py-0.5 text-[10px] font-bold text-teal-800 dark:text-teal-300">
+                    {myWallet.weeklyStreak} / 52 Weeks
+                  </span>
+                  {isActiveMemberMissingThisWeek ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 dark:bg-amber-950/80 px-2 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-300">
+                      <BellRing className="h-3 w-3" />
+                      <span>Wk {currentCalWeek} Due</span>
+                    </span>
+                  ) : (
+                    <span className="rounded-md bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                      Wk {currentCalWeek} Logged
+                    </span>
+                  )}
+                </div>
               }
               actions={
                 <button
@@ -1532,6 +1955,9 @@ export function SaccoView({
                     );
                     const loanRepaidPct = totalBorrowed > 0 ? Math.round((totalRepaid / totalBorrowed) * 100) : 100;
 
+                    const weekStatus = memberWeekStatusMap[m.id] ?? 'Missing';
+                    const wasReminderSent = pushedWeekMemberIds.has(m.id);
+
                     return (
                       <div
                         key={m.id}
@@ -1542,7 +1968,7 @@ export function SaccoView({
                         }`}
                       >
                         <div className="space-y-3">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2.5 min-w-0">
                               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-950/60 font-bold text-[11px] text-amber-800 dark:text-amber-300 shrink-0">
                                 {idx + 1}
@@ -1568,6 +1994,32 @@ export function SaccoView({
                                   {w.walletNumber} · {m.role}
                                 </p>
                               </div>
+                            </div>
+
+                            {/* Weekly Tier Reminder Status Badge */}
+                            <div className="shrink-0">
+                              {weekStatus === 'Missing' ? (
+                                <span
+                                  title={
+                                    wasReminderSent
+                                      ? `Automated Week ${currentCalWeek} push reminder active`
+                                      : `Week ${currentCalWeek} deposit tier not yet logged`
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md bg-amber-100 dark:bg-amber-950/80 border border-amber-300/70 dark:border-amber-800 px-2 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-300"
+                                >
+                                  <BellRing className="h-3 w-3" />
+                                  <span>Wk {currentCalWeek} Due</span>
+                                </span>
+                              ) : weekStatus === 'Pending' ? (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-teal-100 dark:bg-teal-950/70 px-2 py-0.5 text-[10px] font-bold text-teal-800 dark:text-teal-300">
+                                  <span>Wk {currentCalWeek} POP</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                                  <Check className="h-3 w-3" />
+                                  <span>Wk {currentCalWeek} Paid</span>
+                                </span>
+                              )}
                             </div>
                           </div>
 
@@ -1745,6 +2197,93 @@ export function SaccoView({
                   </div>
                 </div>
 
+                {/* Automated Weekly Push Reminders & Member Compliance */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Bell className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+                      <div>
+                        <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                          Week {currentCalWeek} Automated Tier Reminders
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {missingWeeklyMembers.length === 0
+                            ? 'All household members have logged their weekly tier.'
+                            : `${missingWeeklyMembers.length} of ${members.length} members still due · Auto-push active`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {browserNotificationPermission === 'default' && onEnableBrowserNotifications && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const perm = await onEnableBrowserNotifications();
+                            setReminderPushNotice(
+                              perm === 'granted'
+                                ? 'Device push notifications enabled for weekly Sacco tier reminders.'
+                                : 'In-app Sacco reminder badges remain active.'
+                            );
+                            setTimeout(() => setReminderPushNotice(null), 4000);
+                          }}
+                          className="rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100 transition-colors"
+                        >
+                          Enable Device Push
+                        </button>
+                      )}
+                      {canInspectOtherReports && missingWeeklyMembers.length > 0 && onSendWeeklyReminders && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSendWeeklyReminders();
+                            setReminderPushNotice(
+                              `Dispatched Week ${currentCalWeek} push reminders to ${missingWeeklyMembers.length} member${missingWeeklyMembers.length === 1 ? '' : 's'}.`
+                            );
+                            setTimeout(() => setReminderPushNotice(null), 4000);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-700 hover:bg-amber-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                        >
+                          <BellRing className="h-3 w-3" />
+                          <span>Send Push Reminder ({missingWeeklyMembers.length})</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {missingWeeklyMembers.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {missingWeeklyMembers.map((mm) => (
+                        <div
+                          key={mm.id}
+                          className="inline-flex items-center gap-2 rounded-lg border border-amber-200 dark:border-amber-800/80 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <span className="font-semibold text-slate-800 dark:text-slate-200">
+                            {mm.name}
+                          </span>
+                          <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                            {pushedWeekMemberIds.has(mm.id) ? 'Reminder Sent' : 'Pending Tier'}
+                          </span>
+                          {canInspectOtherReports && onSendWeeklyReminders && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSendWeeklyReminders(mm.id);
+                                setReminderPushNotice(`Sent Week ${currentCalWeek} push reminder to ${mm.name}.`);
+                                setTimeout(() => setReminderPushNotice(null), 3500);
+                              }}
+                              title={`Send weekly tier push reminder to ${mm.name}`}
+                              className="rounded bg-amber-100 dark:bg-amber-950/70 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-300 hover:bg-amber-200"
+                            >
+                              Nudge
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 {/* Treasurer POP Verification Queue */}
                 {(isCurrentActiveMum || isCurrentActiveDad || isSysAdmin) && pendingDepositsCount > 0 && (
                   <div className="rounded-xl border border-amber-300 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30 p-3.5 space-y-2.5">
@@ -1863,7 +2402,7 @@ export function SaccoView({
 
         {/* WIDGET 5: 0% INTEREST LOANS & REPAYMENT PLANS WITH PROOF */}
         {(subTab === 'all' || subTab === 'loans') && (
-          <div className={subTab === 'all' ? 'xl:col-span-6' : 'xl:col-span-12'}>
+          <div className={subTab === 'all' ? 'xl:col-span-6' : 'xl:col-span-7'}>
             <SaccoWidget
               title="0% Loans & Repayment Plans"
               subtitle="No guarantor · Flexible repayment · Proof of repayment required"
@@ -2049,9 +2588,322 @@ export function SaccoView({
           </div>
         )}
 
-        {/* WIDGET 6: HOUSEHOLD SAVINGS GOALS */}
+        {/* WIDGET 6: QUICK LOAN REPAYMENT ESTIMATOR CALCULATOR */}
+        {(subTab === 'all' || subTab === 'loans') && (
+          <div className={subTab === 'all' ? 'xl:col-span-5' : 'xl:col-span-5'}>
+            <SaccoWidget
+              title="Quick Loan Repayment Estimator"
+              subtitle="0% interest-free · Plan weekly or monthly repayments at your own pace"
+              icon={<Calculator className="h-5 w-5" />}
+              iconClassName="bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-400"
+              badge={
+                <span className="rounded-md bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                  0% Interest
+                </span>
+              }
+              actions={
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoanAmount(String(loanEstimate.principal || 100000));
+                    setLoanModalOpen(true);
+                  }}
+                  className="rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
+                >
+                  Apply Now
+                </button>
+              }
+            >
+              <div className="space-y-4 text-xs">
+                {/* Active Loan or Borrowing Limit Quick Fill */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
+                    Quick fill:
+                  </span>
+                  {[100000, 250000, 500000, 1000000].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setEstPrincipal(String(preset))}
+                      className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors ${
+                        Number(estPrincipal) === preset
+                          ? 'bg-indigo-700 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {formatMoney(preset, currency)}
+                    </button>
+                  ))}
+                  {mySavings > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setEstPrincipal(String(mySavings * 3))}
+                      className="rounded-lg border border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/40 px-2 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-100"
+                    >
+                      Max 3x Limit
+                    </button>
+                  )}
+                  {loans
+                    .filter(
+                      (l) =>
+                        (l.status === 'Disbursed' || l.status === 'Approved') &&
+                        l.amountRequested - (l.amountRepaid ?? 0) > 0
+                    )
+                    .slice(0, 1)
+                    .map((activeLoan) => {
+                      const rem = Math.max(0, activeLoan.amountRequested - (activeLoan.amountRepaid ?? 0));
+                      return (
+                        <button
+                          key={activeLoan.id}
+                          type="button"
+                          onClick={() => setEstPrincipal(String(rem))}
+                          className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100"
+                        >
+                          Active Balance ({formatMoney(rem, currency)})
+                        </button>
+                      );
+                    })}
+                </div>
+
+                {/* Principal Amount Input & Slider */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="sacco-estimator-principal"
+                      className="font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Loan Principal ({currency})
+                    </label>
+                    <span className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                      {formatMoney(loanEstimate.principal, currency)}
+                    </span>
+                  </div>
+                  <input
+                    id="sacco-estimator-principal"
+                    type="number"
+                    min="10000"
+                    step="10000"
+                    value={estPrincipal}
+                    onChange={(e) => setEstPrincipal(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 focus:border-indigo-600 focus:outline-none tabular-nums"
+                  />
+                  <input
+                    type="range"
+                    aria-label="Loan principal slider"
+                    min={10000}
+                    max={Math.max(2000000, mySavings * 3 || 1000000)}
+                    step={10000}
+                    value={Math.min(Math.max(10000, loanEstimate.principal), Math.max(2000000, mySavings * 3 || 1000000))}
+                    onChange={(e) => setEstPrincipal(e.target.value)}
+                    className="w-full accent-indigo-600 cursor-pointer"
+                  />
+                </div>
+
+                {/* Planning Mode & Cadence Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <span className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Repayment Cadence
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setEstCadence('weekly')}
+                        className={`rounded-lg py-1.5 text-[11px] font-semibold transition-colors ${
+                          estCadence === 'weekly'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        Weekly
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEstCadence('monthly')}
+                        className={`rounded-lg py-1.5 text-[11px] font-semibold transition-colors ${
+                          estCadence === 'monthly'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        Monthly
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Estimate By
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                      <button
+                        type="button"
+                        onClick={() => setEstMode('by-installment')}
+                        className={`rounded-lg py-1.5 text-[11px] font-semibold transition-colors ${
+                          estMode === 'by-installment'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        Amount / Pay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEstMode('by-duration')}
+                        className={`rounded-lg py-1.5 text-[11px] font-semibold transition-colors ${
+                          estMode === 'by-duration'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        Target Time
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {estMode === 'by-installment' ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="sacco-estimator-installment"
+                        className="font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        Planned {estCadence === 'weekly' ? 'Weekly' : 'Monthly'} Payment ({currency})
+                      </label>
+                      <div className="flex items-center gap-1">
+                        {[10000, 25000, 50000, 100000].map((amt) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => setEstInstallment(String(amt))}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                              Number(estInstallment) === amt
+                                ? 'bg-teal-700 text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                            }`}
+                          >
+                            {amt / 1000}k
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      id="sacco-estimator-installment"
+                      type="number"
+                      min="1000"
+                      step="1000"
+                      value={estInstallment}
+                      onChange={(e) => setEstInstallment(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono text-slate-900 dark:text-slate-100 focus:border-teal-600 focus:outline-none tabular-nums"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label
+                        htmlFor="sacco-estimator-periods"
+                        className="font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        Target Payoff Timeline
+                      </label>
+                      <span className="font-mono font-bold text-indigo-700 dark:text-indigo-400">
+                        {estPeriods} {estCadence === 'weekly' ? (estPeriods === 1 ? 'week' : 'weeks') : (estPeriods === 1 ? 'month' : 'months')}
+                      </span>
+                    </div>
+                    <input
+                      id="sacco-estimator-periods"
+                      type="range"
+                      min={1}
+                      max={estCadence === 'weekly' ? 52 : 24}
+                      step={1}
+                      value={Math.min(estPeriods, estCadence === 'weekly' ? 52 : 24)}
+                      onChange={(e) => setEstPeriods(Number(e.target.value))}
+                      className="w-full accent-teal-600 cursor-pointer"
+                    />
+                  </div>
+                )}
+
+                {/* Estimated Schedule Output Panel */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/50 p-3.5 space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                        Est. {estCadence === 'weekly' ? 'Weekly' : 'Monthly'} Payment
+                      </span>
+                      <strong className="font-display text-base text-teal-700 dark:text-teal-400">
+                        <AnimatedCurrency amount={loanEstimate.installment} currency={currency} />
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                        Payoff Schedule (0% Interest)
+                      </span>
+                      <strong className="font-display text-base text-slate-900 dark:text-slate-100 tabular-nums">
+                        {loanEstimate.principal > 0
+                          ? `${loanEstimate.totalInstallments} ${
+                              estCadence === 'weekly'
+                                ? loanEstimate.totalInstallments === 1
+                                  ? 'week'
+                                  : 'weeks'
+                                : loanEstimate.totalInstallments === 1
+                                ? 'month'
+                                : 'months'
+                            }`
+                          : '—'}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300">
+                    <span>
+                      Interest Charged: <strong className="text-emerald-700 dark:text-emerald-400">{formatMoney(0, currency)} (0%)</strong>
+                    </span>
+                    <span>
+                      Clears around: <strong className="text-slate-900 dark:text-slate-100">{loanEstimate.payoffDateLabel}</strong>
+                    </span>
+                  </div>
+
+                  {loanEstimate.principal > 0 && loanEstimate.finalInstallment !== loanEstimate.installment && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Final balancing installment: <strong className="tabular-nums">{formatMoney(loanEstimate.finalInstallment, currency)}</strong>
+                    </p>
+                  )}
+
+                  {/* 3x Wallet Borrowing Capacity Meter */}
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        3x Wallet Credit Usage ({formatMoney(loanEstimate.maxCreditCapacity, currency)} max)
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          loanEstimate.withinCreditLimit
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {loanEstimate.withinCreditLimit
+                          ? 'Eligible Now'
+                          : `Need +${formatMoney(loanEstimate.additionalSavingsNeeded, currency)} saved`}
+                      </span>
+                    </div>
+                    <AnimatedProgressBar
+                      percentage={loanEstimate.capacityRatioPct}
+                      barClassName={loanEstimate.withinCreditLimit ? 'bg-emerald-600' : 'bg-amber-600'}
+                      heightClassName="h-1.5"
+                      label="3x borrowing limit utilization"
+                    />
+                  </div>
+                </div>
+              </div>
+            </SaccoWidget>
+          </div>
+        )}
+
+        {/* WIDGET 7: HOUSEHOLD SAVINGS GOALS */}
         {(subTab === 'all' || subTab === 'goals') && (
-          <div className={subTab === 'all' ? 'xl:col-span-5' : 'xl:col-span-12'}>
+          <div className={subTab === 'all' ? 'xl:col-span-7' : 'xl:col-span-12'}>
             <SaccoWidget
               title="Household Savings Goals"
               subtitle="Collective targets for family projects & safety reserves"
@@ -2068,45 +2920,77 @@ export function SaccoView({
                 </button>
               }
             >
-              <div className={`grid grid-cols-1 gap-3.5 ${subTab === 'goals' ? 'sm:grid-cols-2 lg:grid-cols-3' : ''}`}>
+              <div className={`grid grid-cols-1 gap-3.5 ${subTab === 'goals' ? 'sm:grid-cols-2 lg:grid-cols-3' : 'sm:grid-cols-2'}`}>
                 {goals.map((g) => {
                   const pct = g.targetAmount > 0 ? Math.min(100, Math.round((g.currentAmount / g.targetAmount) * 100)) : 0;
+                  const isAchieved = g.targetAmount > 0 && g.currentAmount >= g.targetAmount;
                   return (
                     <div
                       key={g.id}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-col justify-between gap-3"
+                      className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-all duration-300 ${
+                        isAchieved
+                          ? 'border-emerald-300 bg-emerald-50/50 dark:border-emerald-800 dark:bg-emerald-950/20 shadow-xs'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40'
+                      }`}
                     >
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <h4 className="font-display font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100">
                             {g.title}
                           </h4>
-                          <span className="rounded-full bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
-                            {pct}%
-                          </span>
+                          {isAchieved ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 dark:bg-emerald-950/80 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300 shrink-0">
+                              <Trophy className="h-3 w-3" />
+                              <span>Achieved</span>
+                            </span>
+                          ) : (
+                            <span className="rounded-md bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300 shrink-0 tabular-nums">
+                              {pct}%
+                            </span>
+                          )}
                         </div>
                         {g.description && (
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">{g.description}</p>
                         )}
                         <AnimatedProgressBar
                           percentage={pct}
-                          barClassName="bg-amber-700"
+                          barClassName={isAchieved ? 'bg-emerald-600' : 'bg-amber-700'}
                           heightClassName="h-2"
                           label={g.title}
                         />
                         <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                           <span><AnimatedCurrency amount={g.currentAmount} currency={currency} /></span>
-                          <span className="text-slate-400">Target: {formatMoney(g.targetAmount, currency)}</span>
+                          <span className="text-slate-400 tabular-nums">Target: {formatMoney(g.targetAmount, currency)}</span>
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setContributeGoalId(g.id)}
-                        className="w-full rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50/60 dark:bg-amber-950/40 py-1.5 text-[11px] font-semibold text-amber-950 dark:text-amber-200 hover:bg-amber-100 transition-colors"
-                      >
-                        + Allocate Savings
-                      </button>
+                      {isAchieved ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => triggerGoalCelebration(g)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 py-1.5 text-[11px] font-semibold text-white transition-colors"
+                          >
+                            <PartyPopper className="h-3.5 w-3.5" />
+                            <span>Celebrate Goal</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setContributeGoalId(g.id)}
+                            className="rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 transition-colors"
+                          >
+                            + Add
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setContributeGoalId(g.id)}
+                          className="w-full rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50/60 dark:bg-amber-950/40 py-1.5 text-[11px] font-semibold text-amber-950 dark:text-amber-200 hover:bg-amber-100 transition-colors"
+                        >
+                          + Allocate Savings
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -2115,9 +2999,9 @@ export function SaccoView({
           </div>
         )}
 
-        {/* WIDGET 7: WALLET ACTIVITY & AUDIT LEDGER */}
+        {/* WIDGET 8: WALLET ACTIVITY & AUDIT LEDGER */}
         {(subTab === 'all' || subTab === 'wallets' || subTab === 'history') && inspectedWallet && (
-          <div className={subTab === 'all' ? 'xl:col-span-7' : 'xl:col-span-12'}>
+          <div className="xl:col-span-12">
             <SaccoWidget
               title={`Wallet Activity & Audit Log — ${inspectedWallet.memberName}`}
               subtitle={`${inspectedWallet.walletNumber} · Deposits, POPs, loan disbursements & repayment proofs`}
@@ -3271,21 +4155,50 @@ export function SaccoView({
             </div>
 
             <form onSubmit={handleContributeSubmit} className="space-y-4 text-xs">
-              <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Contribution Amount ({currency})
-                </label>
-                <input
-                  type="number"
-                  required
-                  min="1000"
-                  step="500"
-                  value={contributeAmount}
-                  onChange={(e) => setContributeAmount(e.target.value)}
-                  placeholder="e.g. 50000"
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
-                />
-              </div>
+              {(() => {
+                const targetGoal = goals.find((g) => g.id === contributeGoalId);
+                const remainingToGoal = targetGoal
+                  ? Math.max(0, targetGoal.targetAmount - targetGoal.currentAmount)
+                  : 0;
+                return (
+                  <>
+                    {targetGoal && (
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3 space-y-1">
+                        <p className="font-bold text-slate-900 dark:text-slate-100">{targetGoal.title}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Saved: {formatMoney(targetGoal.currentAmount, currency)} / {formatMoney(targetGoal.targetAmount, currency)}
+                        </p>
+                      </div>
+                    )}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block font-medium text-slate-700 dark:text-slate-300">
+                          Contribution Amount ({currency})
+                        </label>
+                        {remainingToGoal > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setContributeAmount(String(remainingToGoal))}
+                            className="rounded bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-200"
+                          >
+                            Complete Goal ({formatMoney(remainingToGoal, currency)})
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        required
+                        min="1000"
+                        step="500"
+                        value={contributeAmount}
+                        onChange={(e) => setContributeAmount(e.target.value)}
+                        placeholder="e.g. 50000"
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none tabular-nums"
+                      />
+                    </div>
+                  </>
+                );
+              })()}
 
               <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
