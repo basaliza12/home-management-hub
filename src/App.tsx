@@ -5885,6 +5885,8 @@ export default function App() {
               members={visibleFamilyMembers}
               activeMember={activeMember}
               currency={state.preferences.currency}
+              colorMode={colorMode}
+              householdName={state.preferences.householdName}
               deposits={state.saccoDeposits || []}
               goals={state.saccoGoals || []}
               loans={state.saccoLoans || []}
