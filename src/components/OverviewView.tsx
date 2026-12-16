@@ -3,6 +3,7 @@ import {
   ArrowRight,
   BookOpen,
   CalendarClock,
+  CalendarDays,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -10,15 +11,29 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ClipboardList,
   ExternalLink,
   Heart,
   HeartHandshake,
+  Home,
+  Leaf,
+  Mail,
   MapPin,
+  Moon,
+  Music,
+  PiggyBank,
   Plus,
   Quote,
+  Receipt,
   RefreshCw,
+  ScrollText,
+  ShoppingBasket,
   Shuffle,
+  Sparkles,
+  Sunrise,
   Trash2,
+  UtensilsCrossed,
+  Video,
   Wallet,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -35,10 +50,19 @@ import {
   CurrencyCode,
   DailyLiturgyPayload,
   ExpenseEntry,
+  FamilyEvent,
   FamilyMember,
+  HouseholdRequest,
   HouseholdTask,
   HubPreferences,
+  InventoryItem,
+  MealPlanEntry,
+  MeetingEntry,
   PrayerRequest,
+  SaccoDepositEntry,
+  SaccoLoanEntry,
+  SaccoMemberWallet,
+  ShoppingItem,
 } from '../types/hub';
 import {
   DAILY_READINGS_SYNC_INTERVAL_MS,
@@ -49,6 +73,11 @@ import {
   syncDailyReadingsWindow,
   toLocalIsoDate,
 } from '../utils/dailyReadings';
+import {
+  getDepositStatusForSaccoWeek,
+  getSaccoIsoWeekInfo,
+} from '../utils/notifications';
+import { ensureHouseholdSaccoWallets } from '../utils/saccoWallets';
 import { addDaysToLocalDateKey, formatMoney, toMonthKey } from '../utils/storage';
 
 interface OverviewViewProps {
@@ -60,6 +89,16 @@ interface OverviewViewProps {
   bills?: BillEntry[];
   expenses?: ExpenseEntry[];
   tasks?: HouseholdTask[];
+  saccoWallets?: SaccoMemberWallet[];
+  saccoDeposits?: SaccoDepositEntry[];
+  saccoLoans?: SaccoLoanEntry[];
+  requests?: HouseholdRequest[];
+  meals?: MealPlanEntry[];
+  shoppingList?: ShoppingItem[];
+  inventory?: InventoryItem[];
+  events?: FamilyEvent[];
+  meetings?: MeetingEntry[];
+  unreadMessagesCount?: number;
   currency?: CurrencyCode;
   monthlySpendingCap?: number;
   prayerRequests?: PrayerRequest[];
@@ -99,6 +138,16 @@ export function OverviewView({
   bills = [],
   expenses = [],
   tasks = [],
+  saccoWallets = [],
+  saccoDeposits = [],
+  saccoLoans = [],
+  requests = [],
+  meals = [],
+  shoppingList = [],
+  inventory = [],
+  events = [],
+  meetings = [],
+  unreadMessagesCount = 0,
   currency: propCurrency,
   monthlySpendingCap: propMonthlySpendingCap,
   prayerRequests = [],
@@ -328,6 +377,73 @@ export function OverviewView({
     return { dueSoon, overdueCount, totalRemaining };
   }, [bills, todayStr]);
 
+  // One-Stop Home Sacco Snapshot
+  const saccoSummary = useMemo(() => {
+    const weekInfo = getSaccoIsoWeekInfo(now);
+    const resolvedWallets = ensureHouseholdSaccoWallets(
+      familyMembers,
+      saccoWallets,
+      saccoDeposits,
+      saccoLoans
+    );
+    const totalPool = resolvedWallets.reduce((sum, w) => sum + w.availableBalance, 0);
+    const myWallet = activeMember
+      ? resolvedWallets.find((w) => w.memberId === activeMember.id)
+      : undefined;
+    const myWeekStatus =
+      activeMember && activeMember.role !== 'System Administrator'
+        ? getDepositStatusForSaccoWeek(
+            activeMember.id,
+            saccoDeposits,
+            weekInfo.weekNumber,
+            weekInfo.isoYear
+          )
+        : null;
+    const pendingPopCount = saccoDeposits.filter((d) => d.status === 'Pending').length;
+    const pendingLoanApprovals = saccoLoans.filter((l) => l.status === 'Pending Approval').length;
+
+    return {
+      weekNumber: weekInfo.weekNumber,
+      walletCount: resolvedWallets.length,
+      totalPool,
+      myWallet,
+      myWeekStatus,
+      pendingPopCount,
+      pendingLoanApprovals,
+    };
+  }, [familyMembers, saccoWallets, saccoDeposits, saccoLoans, activeMember, dayOfYear]);
+
+  // One-Stop Household Operations Summary (Requests, Meals, Shopping/Stock, Calendar/Meetings)
+  const opsSummary = useMemo(() => {
+    const openRequests = requests.filter(
+      (r) => r.status !== 'Purchased' && r.status !== 'Closed'
+    );
+    const urgentRequests = openRequests.filter((r) => r.priority === 'Urgent');
+    const todaysMeals = meals.filter((m) => m.date === todayStr);
+    const validatedMealsToday = todaysMeals.filter((m) => m.validated).length;
+    const uncheckedShopping = shoppingList.filter((s) => !s.checked);
+    const lowStockItems = inventory.filter((i) => i.quantity <= i.minThreshold);
+    const upcomingEvents = events
+      .filter((ev) => ev.date >= todayStr)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const upcomingMeetings = meetings
+      .filter((mt) => mt.date >= todayStr && mt.status !== 'Completed')
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    return {
+      openRequests,
+      urgentRequests,
+      todaysMeals,
+      validatedMealsToday,
+      uncheckedShopping,
+      lowStockItems,
+      nextEvent: upcomingEvents[0],
+      upcomingEventsCount: upcomingEvents.length,
+      nextMeeting: upcomingMeetings[0],
+      upcomingMeetingsCount: upcomingMeetings.length,
+    };
+  }, [requests, meals, shoppingList, inventory, events, meetings, todayStr]);
+
   return (
     <div className="space-y-6">
       {/* Header Banner with Warm Family Home Photograph */}
@@ -335,15 +451,16 @@ export function OverviewView({
         <div className="grid grid-cols-1 items-stretch lg:grid-cols-12">
           <div className="flex flex-col justify-between gap-4 px-6 py-5 lg:col-span-7">
             <div>
-              <p className="text-xs font-medium text-teal-100">
-                🏡 {householdName} · {formattedToday}
+              <p className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-100">
+                <Home className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{householdName} · {formattedToday}</span>
               </p>
               <h1 className="font-display mt-1.5 text-2xl font-bold tracking-tight text-white sm:text-3xl">
-                Main Dashboard
+                Household Command Center
               </h1>
               <p className="mt-1.5 text-xs leading-relaxed text-teal-100/90 max-w-xl">
-                Daily Catholic Readings &amp; Saint of the Day, daily varying morning and evening
-                prayers, family prayer requests, and encouragement for {householdName}.
+                One-stop hub for {householdName}: Sacco savings, household requests, daily tasks,
+                bills, meal planning, family calendar, and daily devotions.
               </p>
             </div>
           </div>
@@ -359,9 +476,7 @@ export function OverviewView({
               />
             ) : (
               <div className="flex h-full min-h-[160px] flex-col items-center justify-center bg-gradient-to-br from-teal-800 to-indigo-900 p-6 text-center">
-                <span className="text-3xl" aria-hidden="true">
-                  🏡
-                </span>
+                <Home className="h-8 w-8 text-teal-200" aria-hidden="true" />
                 <p className="mt-2 font-display text-xs font-semibold text-teal-100">
                   {householdName}
                 </p>
@@ -375,8 +490,6 @@ export function OverviewView({
         </div>
       </div>
 
-
-
       {/* Read-only Residence Location Summary (managed solely by System Administrator) */}
       {preferences?.residenceSetupCompleted && preferences.residenceAddress && (
         <div className="flex items-center gap-2 rounded-xl border border-teal-100 bg-teal-50/50 px-4 py-2.5 text-xs text-teal-950 dark:border-teal-900/50 dark:bg-teal-950/20 dark:text-teal-200">
@@ -387,11 +500,354 @@ export function OverviewView({
         </div>
       )}
 
+      {/* One-Stop Household Quick Launcher */}
+      {onOpenTab && (
+        <section
+          aria-label="Quick household shortcuts"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 shadow-2xs"
+        >
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {[
+              {
+                tab: 'sacco' as ActiveTab,
+                label: 'Home Sacco',
+                icon: PiggyBank,
+                accent: 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/50 border-amber-200/80 dark:border-amber-800/70',
+                badge:
+                  saccoSummary.myWeekStatus === 'Missing'
+                    ? `Wk ${saccoSummary.weekNumber} Due`
+                    : saccoSummary.pendingPopCount > 0
+                    ? `${saccoSummary.pendingPopCount} POP`
+                    : undefined,
+              },
+              {
+                tab: 'requests' as ActiveTab,
+                label: 'Requests',
+                icon: ClipboardList,
+                accent: 'text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/50 border-violet-200/80 dark:border-violet-800/70',
+                badge: opsSummary.openRequests.length > 0 ? String(opsSummary.openRequests.length) : undefined,
+              },
+              {
+                tab: 'tasks' as ActiveTab,
+                label: 'Tasks',
+                icon: CheckSquare,
+                accent: 'text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border-teal-200/80 dark:border-teal-800/70',
+                badge: taskSummary.activeTasks.length > 0 ? String(taskSummary.activeTasks.length) : undefined,
+              },
+              {
+                tab: 'bills' as ActiveTab,
+                label: 'Bills',
+                icon: Receipt,
+                accent: 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border-blue-200/80 dark:border-blue-800/70',
+                badge: upcomingBillsSummary.dueSoon.length > 0 ? String(upcomingBillsSummary.dueSoon.length) : undefined,
+              },
+              {
+                tab: 'meals' as ActiveTab,
+                label: 'Meals',
+                icon: UtensilsCrossed,
+                accent: 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200/80 dark:border-emerald-800/70',
+                badge: opsSummary.todaysMeals.length > 0 ? `${opsSummary.todaysMeals.length} today` : undefined,
+              },
+              {
+                tab: 'inventory' as ActiveTab,
+                label: 'Shopping & Stock',
+                icon: ShoppingBasket,
+                accent: 'text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/50 border-cyan-200/80 dark:border-cyan-800/70',
+                badge:
+                  opsSummary.lowStockItems.length > 0
+                    ? `${opsSummary.lowStockItems.length} low`
+                    : opsSummary.uncheckedShopping.length > 0
+                    ? String(opsSummary.uncheckedShopping.length)
+                    : undefined,
+              },
+              {
+                tab: 'calendar' as ActiveTab,
+                label: 'Calendar',
+                icon: CalendarDays,
+                accent: 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border-rose-200/80 dark:border-rose-800/70',
+                badge: opsSummary.upcomingEventsCount > 0 ? String(opsSummary.upcomingEventsCount) : undefined,
+              },
+              {
+                tab: 'meetings' as ActiveTab,
+                label: 'Meetings',
+                icon: Video,
+                accent: 'text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200/80 dark:border-indigo-800/70',
+                badge: opsSummary.upcomingMeetingsCount > 0 ? String(opsSummary.upcomingMeetingsCount) : undefined,
+              },
+              {
+                tab: 'mailbox' as ActiveTab,
+                label: 'Mailbox',
+                icon: Mail,
+                accent: 'text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 border-sky-200/80 dark:border-sky-800/70',
+                badge: unreadMessagesCount > 0 ? String(unreadMessagesCount) : undefined,
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.tab}
+                  type="button"
+                  onClick={() => onOpenTab(item.tab)}
+                  className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-all hover:shadow-xs whitespace-nowrap shrink-0 ${item.accent}`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{item.label}</span>
+                  {item.badge && (
+                    <span className="rounded bg-white/90 dark:bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-800 dark:text-slate-100 tabular-nums">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* One-Stop Row: Home Sacco Snapshot + Household Essentials */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* Home Sacco & Wallet Status */}
+        <section
+          aria-label="Home Sacco Status"
+          className="rounded-xl border border-amber-200/90 dark:border-amber-900/60 bg-white dark:bg-slate-900 overflow-hidden flex flex-col justify-between"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-amber-100 dark:border-amber-900/40 bg-amber-50/50 dark:bg-amber-950/20 px-5 py-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-700 text-white shrink-0">
+                <PiggyBank className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-amber-800 dark:text-amber-300 truncate">
+                  Week {saccoSummary.weekNumber} · {saccoSummary.walletCount} Active Member Wallets
+                </p>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                  Home Sacco &amp; Savings
+                </h2>
+              </div>
+            </div>
+            {onOpenTab && (
+              <button
+                type="button"
+                onClick={() => onOpenTab('sacco')}
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-700 hover:bg-amber-800 px-3 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Open Sacco</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div className="p-5 space-y-4">
+            {saccoSummary.myWallet ? (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                    My Wallet ({saccoSummary.myWallet.walletNumber})
+                  </span>
+                  <strong className="mt-0.5 block font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatMoney(saccoSummary.myWallet.availableBalance, resolvedCurrency)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                    3x Borrowing Limit
+                  </span>
+                  <strong className="mt-0.5 block font-mono text-lg font-bold tabular-nums text-teal-800 dark:text-teal-300">
+                    {formatMoney(saccoSummary.myWallet.availableBalance * 3, resolvedCurrency)}
+                  </strong>
+                </div>
+                <div className="col-span-2 sm:col-span-1">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                    Week {saccoSummary.weekNumber} Status
+                  </span>
+                  <strong
+                    className={`mt-0.5 inline-block text-sm font-bold ${
+                      saccoSummary.myWeekStatus === 'Approved'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : saccoSummary.myWeekStatus === 'Pending'
+                        ? 'text-teal-700 dark:text-teal-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {saccoSummary.myWeekStatus === 'Approved'
+                      ? 'Logged & Verified'
+                      : saccoSummary.myWeekStatus === 'Pending'
+                      ? 'POP Pending'
+                      : 'Weekly Tier Due'}
+                  </strong>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                    Total Family Pool
+                  </span>
+                  <strong className="mt-0.5 block font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatMoney(saccoSummary.totalPool, resolvedCurrency)}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                    Active Wallets
+                  </span>
+                  <strong className="mt-0.5 block font-mono text-lg font-bold tabular-nums text-teal-800 dark:text-teal-300">
+                    {saccoSummary.walletCount}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                    Pending Actions
+                  </span>
+                  <strong className="mt-0.5 block font-mono text-lg font-bold tabular-nums text-amber-700 dark:text-amber-400">
+                    {saccoSummary.pendingPopCount + saccoSummary.pendingLoanApprovals}
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-3 text-xs text-slate-600 dark:text-slate-400">
+              <span className="tabular-nums">
+                Total Pool:{' '}
+                <strong className="font-mono text-slate-900 dark:text-slate-100">
+                  {formatMoney(saccoSummary.totalPool, resolvedCurrency)}
+                </strong>
+              </span>
+              <span className="tabular-nums">
+                Pending POPs: <strong className="font-mono text-amber-700 dark:text-amber-400">{saccoSummary.pendingPopCount}</strong> · Loans Waiting:{' '}
+                <strong className="font-mono text-teal-700 dark:text-teal-400">{saccoSummary.pendingLoanApprovals}</strong>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Household Essentials Overview */}
+        <section
+          aria-label="Household Essentials Overview"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col justify-between"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 px-5 py-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-800 text-white shrink-0">
+                <Home className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                  Requests, meals, stock &amp; family schedule at a glance
+                </p>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Home Essentials Pulse
+                </h2>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-slate-800">
+            <div className="p-4 space-y-3 divide-y divide-slate-100 dark:divide-slate-800">
+              <button
+                type="button"
+                onClick={() => onOpenTab?.('requests')}
+                className="w-full text-left flex items-start justify-between gap-2 pb-3 group"
+              >
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-violet-700 dark:text-violet-400">
+                    Requests
+                  </p>
+                  <p className="mt-0.5 text-xs font-bold text-slate-900 dark:text-slate-100 truncate group-hover:text-teal-800 dark:group-hover:text-teal-300">
+                    {opsSummary.openRequests.length} active
+                    {opsSummary.urgentRequests.length > 0 ? ` (${opsSummary.urgentRequests.length} urgent)` : ''}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {opsSummary.openRequests[0]
+                      ? `Next: ${opsSummary.openRequests[0].item}`
+                      : 'All household requests fulfilled'}
+                  </p>
+                </div>
+                <ArrowRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-teal-700 shrink-0 mt-1" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenTab?.('inventory')}
+                className="w-full text-left flex items-start justify-between gap-2 pt-3 group"
+              >
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-cyan-700 dark:text-cyan-400">
+                    Shopping &amp; Stock
+                  </p>
+                  <p className="mt-0.5 text-xs font-bold text-slate-900 dark:text-slate-100 truncate group-hover:text-teal-800 dark:group-hover:text-teal-300">
+                    {opsSummary.uncheckedShopping.length} to buy · {opsSummary.lowStockItems.length} low stock
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {opsSummary.lowStockItems[0]
+                      ? `Restock: ${opsSummary.lowStockItems[0].name}`
+                      : 'Pantry stock levels healthy'}
+                  </p>
+                </div>
+                <ArrowRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-teal-700 shrink-0 mt-1" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 divide-y divide-slate-100 dark:divide-slate-800">
+              <button
+                type="button"
+                onClick={() => onOpenTab?.('meals')}
+                className="w-full text-left flex items-start justify-between gap-2 pb-3 group"
+              >
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                    Today&apos;s Meals
+                  </p>
+                  <p className="mt-0.5 text-xs font-bold text-slate-900 dark:text-slate-100 truncate group-hover:text-teal-800 dark:group-hover:text-teal-300">
+                    {opsSummary.todaysMeals.length > 0
+                      ? `${opsSummary.todaysMeals.length} planned (${opsSummary.validatedMealsToday} validated)`
+                      : 'No meals logged today'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {opsSummary.todaysMeals[0]
+                      ? `${opsSummary.todaysMeals[0].slot}: ${opsSummary.todaysMeals[0].dishName}`
+                      : 'Open Meal Planner to schedule dishes'}
+                  </p>
+                </div>
+                <ArrowRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-teal-700 shrink-0 mt-1" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenTab?.(opsSummary.nextMeeting ? 'meetings' : 'calendar')}
+                className="w-full text-left flex items-start justify-between gap-2 pt-3 group"
+              >
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-700 dark:text-rose-400">
+                    Schedule &amp; Meetings
+                  </p>
+                  <p className="mt-0.5 text-xs font-bold text-slate-900 dark:text-slate-100 truncate group-hover:text-teal-800 dark:group-hover:text-teal-300">
+                    {opsSummary.nextEvent
+                      ? opsSummary.nextEvent.title
+                      : opsSummary.nextMeeting
+                      ? opsSummary.nextMeeting.title
+                      : 'No upcoming events'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
+                    {opsSummary.nextEvent
+                      ? `${opsSummary.nextEvent.date} · ${opsSummary.nextEvent.time}`
+                      : opsSummary.nextMeeting
+                      ? `${opsSummary.nextMeeting.date} · ${opsSummary.nextMeeting.time}`
+                      : `${opsSummary.upcomingEventsCount} events · ${opsSummary.upcomingMeetingsCount} meetings`}
+                  </p>
+                </div>
+                <ArrowRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-teal-700 shrink-0 mt-1" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
       {/* Daily Reading Banner */}
       <div className="rounded-xl border border-teal-200 dark:border-teal-900 bg-gradient-to-r from-teal-900 via-teal-900 to-indigo-950 p-5 text-white shadow-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-start gap-3.5">
-          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 text-white shrink-0 border border-white/20 text-xl">
-            {isMorning ? '🌅' : '🌙'}
+          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 text-amber-200 shrink-0 border border-white/20">
+            {isMorning ? <Sunrise className="h-5 w-5" aria-hidden="true" /> : <Moon className="h-5 w-5" aria-hidden="true" />}
           </span>
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -416,7 +872,8 @@ export function OverviewView({
             onClick={onOpenDailyReadings}
             className="shrink-0 inline-flex items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-teal-950 hover:bg-teal-50 shadow-sm transition-colors whitespace-nowrap"
           >
-            <span>Open Prayers &amp; Readings →</span>
+            <span>Open Prayers &amp; Readings</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         )}
       </div>
@@ -951,8 +1408,9 @@ export function OverviewView({
           <div className="border-t border-indigo-100 dark:border-slate-800 pt-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                  🙏 Family Prayer Requests
+                <h3 className="inline-flex items-center gap-1.5 font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                  <Heart className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                  <span>Family Prayer Requests</span>
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Share a family intention to remember during Morning and Evening prayers
@@ -1090,7 +1548,7 @@ export function OverviewView({
                     · {liveReading?.liturgicalTitle || currentReading.liturgicalContext}
                   </p>
                   <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                    📖 Daily Catholic Readings &amp; Saint of the Day
+                    Daily Catholic Readings &amp; Saint of the Day
                   </h2>
                 </div>
               </div>
@@ -1161,9 +1619,7 @@ export function OverviewView({
                 />
               ) : (
                 <div className="flex h-full items-center justify-center bg-gradient-to-r from-amber-100 to-amber-50 dark:from-amber-950/50 dark:to-slate-900">
-                  <span className="text-3xl" aria-hidden="true">
-                    📖
-                  </span>
+                  <BookOpen className="h-8 w-8 text-amber-700 dark:text-amber-300" aria-hidden="true" />
                 </div>
               )}
               <div
@@ -1176,8 +1632,9 @@ export function OverviewView({
               {/* Mass Readings Breakdown (Synced live when online, cached offline) */}
               <div className="space-y-3">
                 <div>
-                  <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">
-                    📜 First Reading · {liveReading?.firstReading.citation || currentReading.firstReadingCitation}
+                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-300">
+                    <ScrollText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>First Reading · {liveReading?.firstReading.citation || currentReading.firstReadingCitation}</span>
                   </p>
                   <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300 line-clamp-4">
                     &ldquo;{liveReading?.firstReading.text || currentReading.firstReadingText}&rdquo;
@@ -1185,8 +1642,9 @@ export function OverviewView({
                 </div>
 
                 <div className="border-t border-amber-100 dark:border-slate-800 pt-2.5">
-                  <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">
-                    🎵 Responsorial Psalm · {liveReading?.psalm.citation || currentReading.psalmCitation}
+                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-300">
+                    <Music className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Responsorial Psalm · {liveReading?.psalm.citation || currentReading.psalmCitation}</span>
                   </p>
                   <p className="mt-0.5 text-xs italic text-slate-700 dark:text-slate-300">
                     {liveReading?.psalm.response
@@ -1199,8 +1657,9 @@ export function OverviewView({
 
                 {(liveReading ? liveReading.secondReading : currentReading.secondReadingCitation && currentReading.secondReadingText) && (
                   <div className="border-t border-amber-100 dark:border-slate-800 pt-2.5">
-                    <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">
-                      ✉️ Second Reading · {liveReading?.secondReading?.citation || currentReading.secondReadingCitation}
+                    <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-300">
+                      <Mail className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Second Reading · {liveReading?.secondReading?.citation || currentReading.secondReadingCitation}</span>
                     </p>
                     <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300 line-clamp-3">
                       &ldquo;{liveReading?.secondReading?.text || currentReading.secondReadingText}&rdquo;
@@ -1209,8 +1668,9 @@ export function OverviewView({
                 )}
 
                 <div className="border-t border-amber-100 dark:border-slate-800 pt-2.5">
-                  <p className="font-display text-sm font-bold text-amber-900 dark:text-amber-200">
-                    ✝️ Gospel · {liveReading?.gospel.citation || currentReading.gospelCitation}
+                  <p className="inline-flex items-center gap-1.5 font-display text-sm font-bold text-amber-900 dark:text-amber-200">
+                    <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Gospel · {liveReading?.gospel.citation || currentReading.gospelCitation}</span>
                   </p>
                   <blockquote className="mt-1 text-sm leading-relaxed text-slate-800 dark:text-slate-200 italic line-clamp-4">
                     &ldquo;{liveReading?.gospel.text || currentReading.gospelText}&rdquo;
@@ -1254,7 +1714,10 @@ export function OverviewView({
               </div>
 
               <div className="rounded-lg border border-amber-100 dark:border-amber-900/40 bg-amber-50/50 dark:bg-amber-950/25 p-3.5">
-                <p className="text-xs font-semibold text-amber-900 dark:text-amber-300">🌿 Family Reflection</p>
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-300">
+                  <Leaf className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Family Reflection</span>
+                </p>
                 <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
                   {currentReading.familyReflection}
                 </p>
@@ -1262,8 +1725,9 @@ export function OverviewView({
 
               {/* Saint of the Day */}
               <div className="rounded-lg border border-amber-200/80 dark:border-amber-800/50 bg-gradient-to-r from-amber-50/70 to-orange-50/40 dark:from-amber-950/35 dark:to-orange-950/25 p-3.5">
-                <p className="text-xs font-semibold text-amber-950 dark:text-amber-200">
-                  🕊️ Saint of the Day · {activeSaintName}
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-950 dark:text-amber-200">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300 shrink-0" aria-hidden="true" />
+                  <span>Saint of the Day · {activeSaintName}</span>
                 </p>
                 <p className="mt-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300/90">{activeSaintMeta}</p>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-300">{activeSaintBio}</p>
@@ -1288,7 +1752,7 @@ export function OverviewView({
                     Focus · {currentAffirmation.focus}
                   </p>
                   <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                    💚 Daily Affirmations
+                    Daily Affirmations
                   </h2>
                 </div>
               </div>
@@ -1327,7 +1791,10 @@ export function OverviewView({
                 {currentAffirmation.statement}
               </p>
               <div className="rounded-lg border border-emerald-100 dark:border-emerald-900/40 bg-emerald-50/50 dark:bg-emerald-950/25 p-3.5">
-                <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-300">🌱 Today&apos;s Practice</p>
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-300">
+                  <Leaf className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Today&apos;s Practice</span>
+                </p>
                 <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
                   {currentAffirmation.practice}
                 </p>
@@ -1352,7 +1819,7 @@ export function OverviewView({
                     Theme · {currentQuote.theme}
                   </p>
                   <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                    ✨ Daily Motivational Quotes
+                    Daily Motivational Quotes
                   </h2>
                 </div>
               </div>
@@ -1391,7 +1858,7 @@ export function OverviewView({
                 &ldquo;{currentQuote.quote}&rdquo;
               </blockquote>
               <p className="border-t border-rose-100 dark:border-slate-800 pt-3 text-xs font-semibold text-rose-800 dark:text-rose-300">
-                💫 — {currentQuote.author}
+                — {currentQuote.author}
               </p>
             </div>
           </div>

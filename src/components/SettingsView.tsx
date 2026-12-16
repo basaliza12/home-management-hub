@@ -380,7 +380,7 @@ export function SettingsView({
                 : 'Account Profile, Member Photo, Login PIN & Household Preferences'}
             </p>
             <h1 className="font-display mt-0.5 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              {canAccessBackup ? '⚙️ Settings & Backup' : '⚙️ Settings'}
+              {canAccessBackup ? 'Settings & Backup' : 'Settings'}
             </h1>
           </div>
         </div>
@@ -405,26 +405,26 @@ export function SettingsView({
             role="tab"
             aria-selected={settingsSubTab === 'general'}
             onClick={() => setSettingsSubTab('general')}
-            className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+            className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
               settingsSubTab === 'general'
                 ? 'bg-teal-900 text-white shadow-sm'
                 : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
-            ⚙️ General Settings &amp; Profile
+            General Settings &amp; Profile
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={settingsSubTab === 'budget-alerts'}
             onClick={() => setSettingsSubTab('budget-alerts')}
-            className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+            className={`rounded-xl px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
               settingsSubTab === 'budget-alerts'
                 ? 'bg-teal-900 text-white shadow-sm'
                 : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
             }`}
           >
-            🎯 Budget Alerts Configuration
+            Budget Alerts Configuration
           </button>
           {canAccessBackup && (
             <button
@@ -469,7 +469,7 @@ export function SettingsView({
           <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                🎯 Real-Time Budget Alerts Configuration
+                Real-Time Budget Alerts Configuration
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Configure custom percentage threshold limits for each expense category. When household spending reaches or exceeds a threshold, automated browser notifications trigger instantly.
@@ -550,7 +550,7 @@ export function SettingsView({
               </div>
               <div>
                 <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  🪪 My Profile &amp; Member Photo
+                  My Profile &amp; Member Photo
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Update your portrait, contact details, and birthday
@@ -745,7 +745,7 @@ export function SettingsView({
               </div>
               <div>
                 <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  🔐 Login PIN &amp; Security
+                  Login PIN &amp; Security
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Manage your 4–6 digit sign-in PIN and session access
@@ -869,7 +869,7 @@ export function SettingsView({
               <div className="rounded-xl border border-teal-200 bg-teal-50/40 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between dark:border-teal-900 dark:bg-teal-950/40">
                 <div>
                   <p className="text-xs font-bold text-teal-950 dark:text-teal-200">
-                    👑 Admin Member Access Overview
+                    Admin Member Access Overview
                   </p>
                   <p className="mt-0.5 text-xs text-teal-900 dark:text-teal-300">
                     <span className="font-mono tabular-nums font-semibold">{activePinCount}</span> of{' '}
@@ -897,7 +897,7 @@ export function SettingsView({
                     <div className="flex items-center gap-2">
                       <Mail className="h-3.5 w-3.5 text-indigo-800 dark:text-indigo-300" aria-hidden="true" />
                       <p className="text-xs font-bold text-indigo-950 dark:text-indigo-200">
-                        🔑 Copy-and-Paste Login Credentials for Admin
+                        Copy-and-Paste Login Credentials for Admin
                       </p>
                       <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-teal-100 text-teal-900 dark:bg-teal-900/70 dark:text-teal-200">
                         Manual Copy &amp; Send
@@ -939,7 +939,7 @@ export function SettingsView({
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                🧬 Biometric Sign-In &amp; Passkeys (Face ID / Touch ID)
+                Biometric Sign-In &amp; Passkeys (Face ID / Touch ID)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Secure your account with hardware-backed biometrics for passwordless sign-in
@@ -963,8 +963,8 @@ export function SettingsView({
           <div>
             <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
               {passkeyActive
-                ? '🟢 Biometric Passkey Active on this Device'
-                : '⚪ Biometric Passkey Not Registered Yet'}
+                ? 'Biometric Passkey Active on this Device'
+                : 'Biometric Passkey Not Registered Yet'}
             </p>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {passkeyActive
@@ -979,7 +979,7 @@ export function SettingsView({
             className="inline-flex items-center gap-1.5 rounded-xl bg-teal-900 dark:bg-teal-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-teal-800 disabled:opacity-50 transition-colors shadow-sm whitespace-nowrap"
           >
             <Fingerprint className="h-4 w-4 text-teal-300" aria-hidden="true" />
-            <span>{passkeyBusy ? 'Registering Passkey...' : passkeyActive ? 'Re-register Passkey 🔄' : 'Activate Face ID / Passkey ✨'}</span>
+            <span>{passkeyBusy ? 'Registering Passkey...' : passkeyActive ? 'Re-register Passkey' : 'Activate Face ID / Passkey'}</span>
           </button>
         </div>
       </section>
@@ -993,7 +993,7 @@ export function SettingsView({
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                🎨 Appearance, Theme Mode, Currency &amp; Household Defaults
+                Appearance, Theme Mode, Currency &amp; Household Defaults
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Switch between Light and Dark Mode, customize accent color, household name, currency, and spending cap
@@ -1173,7 +1173,7 @@ export function SettingsView({
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                🔔 Notifications &amp; Household Alerts
+                Notifications &amp; Household Alerts
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 <span className="font-mono tabular-nums font-semibold text-emerald-800 dark:text-emerald-300">
@@ -1318,7 +1318,7 @@ export function SettingsView({
             </div>
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                🔄 Family Devices &amp; Last Sync Timestamps
+                Family Devices &amp; Last Sync Timestamps
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Latest household sync:{' '}

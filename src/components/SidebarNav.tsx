@@ -101,7 +101,7 @@ export function SidebarNav({
 
   const groups: { title: string; items: NavItemConfig[] }[] = [
     {
-      title: '🏡 Workspace',
+      title: 'Workspace',
       items: [
         { id: 'overview', label: 'Main Dashboard', icon: Home, iconColorClass: 'text-amber-600' },
         { id: 'readings', label: 'Prayers & Readings', icon: BookOpenText, iconColorClass: 'text-amber-700' },
@@ -139,7 +139,7 @@ export function SidebarNav({
       ],
     },
     {
-      title: '🧺 Home Operations',
+      title: 'Home Operations',
       items: [
         {
           id: 'requests',
@@ -192,7 +192,7 @@ export function SidebarNav({
     ...(canSeeAdminTabs
       ? [
           {
-            title: '💳 Finances',
+            title: 'Finances',
             items: [
               {
                 id: 'analytics' as ActiveTab,

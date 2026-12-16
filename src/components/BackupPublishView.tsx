@@ -136,7 +136,7 @@ export function BackupPublishView({
               Zero-Cost Static Persistence · Free Hosting Ready
             </p>
             <h1 className="font-display mt-0.5 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              💾 Backup, Settings &amp; Free Publishing
+              Backup, Settings &amp; Publishing
             </h1>
           </div>
         </div>
@@ -156,7 +156,7 @@ export function BackupPublishView({
             </div>
             <div>
               <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                🧪 System Administrator Environment Scope
+                System Administrator Environment Scope
               </h2>
               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
                 {isTestEnvironment
@@ -193,7 +193,7 @@ export function BackupPublishView({
               </div>
               <div>
                 <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  🏡 Household Preferences
+                  Household Preferences
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                   Customize your residence label, display currency, and UI accent color theme.
@@ -284,13 +284,11 @@ export function BackupPublishView({
               <Package className="h-4 w-4" aria-hidden="true" />
             </div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-              📦 Portable Data Backup &amp; Restore
+              Portable Data Backup &amp; Restore
             </h2>
           </div>
           <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            Because Home Management Hub runs 100% free with no paid cloud database or billing required, your
-            records stay private in this browser. Export a JSON snapshot anytime to move between
-            devices.
+            Household records sync with your Firebase Cloud database alongside offline-resilient browser persistence. Export a full JSON snapshot anytime to archive records or migrate between environments.
           </p>
 
           <div className="mt-5 flex flex-wrap items-center gap-3">
@@ -347,18 +345,32 @@ export function BackupPublishView({
             <Rocket className="h-4 w-4" aria-hidden="true" />
           </div>
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-            🚀 Free Publishing &amp; Update Workflow (No Credit Card Required)
+            GitHub Safe Sync &amp; Domain Publishing Workflow
           </h2>
         </div>
         <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
           <div>
             <p className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-              1. Firebase Hosting (.web.app)
+              1. Safe GitHub Push &amp; CI Check
+            </p>
+            <p className="mt-1.5">
+              Hardened <code className="font-mono text-slate-800 dark:text-slate-200">.gitignore</code> rules block local{' '}
+              <code className="font-mono text-slate-800 dark:text-slate-200">.env</code> keys and credentials from commits, while{' '}
+              <code className="font-mono text-slate-800 dark:text-slate-200">.github/workflows/ci-build.yml</code> runs TypeScript lint &amp; production build checks on every push before your domain updates:
+            </p>
+            <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-100 dark:bg-slate-800 p-2 font-mono text-[11px] text-slate-800 dark:text-slate-200">
+              git status &amp;&amp; git add -A &amp;&amp; git commit -m &quot;Update household hub&quot; &amp;&amp; git push origin main
+            </pre>
+          </div>
+
+          <div>
+            <p className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              2. Firebase Hosting &amp; Rules
             </p>
             <p className="mt-1.5">
               This app is configured with <code className="font-mono text-slate-800 dark:text-slate-200">firebase.json</code>,{' '}
               <code className="font-mono text-slate-800 dark:text-slate-200">.firebaserc</code>, and{' '}
-              <code className="font-mono text-slate-800 dark:text-slate-200">firestore.indexes.json</code> for free hosting on{' '}
+              <code className="font-mono text-slate-800 dark:text-slate-200">firestore.indexes.json</code> for publishing to{' '}
               <span className="font-semibold text-teal-900 dark:text-teal-300">*.web.app</span>. Run{' '}
               <code className="font-mono text-slate-800 dark:text-slate-200">npm run deploy:hosting</code> after signing in with Firebase CLI.
             </p>
@@ -366,24 +378,12 @@ export function BackupPublishView({
 
           <div>
             <p className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-              2. Google AI Studio Free Starter Tier
+              3. Published Domain Auto-Deploy
             </p>
             <p className="mt-1.5">
-              Click the <span className="font-semibold text-slate-900 dark:text-slate-100">Deploy</span> or{' '}
-              <span className="font-semibold text-slate-900 dark:text-slate-100">Share</span> button in the top bar of
-              AI Studio. If your account displays the free Starter Tier option without requiring a
-              Cloud Billing account, select it to publish immediately.
-            </p>
-          </div>
-
-          <div>
-            <p className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-              3. GitHub + Netlify or Vercel
-            </p>
-            <p className="mt-1.5">
-              This project also includes <code className="font-mono text-slate-800 dark:text-slate-200">netlify.toml</code>{' '}
-              and <code className="font-mono text-slate-800 dark:text-slate-200">vercel.json</code>. Push the exported
-              code to a free GitHub repository, connect it to Netlify or Vercel, and click Deploy.
+              Includes <code className="font-mono text-slate-800 dark:text-slate-200">vercel.json</code>,{' '}
+              <code className="font-mono text-slate-800 dark:text-slate-200">netlify.toml</code>, and AI Studio GitHub export support. Pushing your exported code to your linked GitHub{' '}
+              <code className="font-mono text-slate-800 dark:text-slate-200">main</code> branch automatically rebuilds and updates your live domain.
             </p>
           </div>
         </div>

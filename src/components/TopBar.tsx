@@ -1,17 +1,26 @@
 import {
   Bell,
+  CalendarDays,
   CheckCheck,
   CheckCircle2,
+  CheckSquare,
+  ClipboardList,
+  Home,
   Laptop,
   LogOut,
   Menu,
   Moon,
   PhoneCall,
+  PiggyBank,
+  Plus,
+  Receipt,
   RefreshCw,
   Search,
   Settings,
+  ShoppingBasket,
   Sun,
   Trash2,
+  UtensilsCrossed,
   Video,
   WifiOff,
   X,
@@ -71,25 +80,25 @@ interface TopBarProps {
 }
 
 const TAB_LABELS: Record<ActiveTab, string> = {
-  overview: '🏡 Main Dashboard',
-  readings: '📖 Daily Readings',
-  social: '📸 Family Social Feed',
-  family: '👨‍👩‍👧‍👦 Family Members Directory & Management',
-  mailbox: '📬 Personal Mailbox & Inbox',
-  requests: '📋 Household Request Management',
-  bills: '🧾 Bills & Utilities',
-  meals: '🍽️ Household Meal Planner',
-  tasks: '✅ Household Task Management',
-  calendar: '📅 Family Calendar & Events',
-  meetings: '🏛️ Committee Meetings & AI Minutes',
-  sacco: '🏦 Home Sacco & Savings Hub',
-  ledger: '💳 Finances & Budgets',
-  analytics: '💳 Finances & Budgets',
-  calculator: '💳 Finances & Budgets',
-  inventory: '🛒 Household Shopping List & Inventory Stock',
-  settings: '⚙️ Settings & Backup',
-  backup: '⚙️ Settings & Backup',
-  admin: '🛡️ System Administrator Dashboard',
+  overview: 'Household Command Center',
+  readings: 'Daily Readings',
+  social: 'Family Social Feed',
+  family: 'Family Members Directory & Management',
+  mailbox: 'Personal Mailbox & Inbox',
+  requests: 'Household Request Management',
+  bills: 'Bills & Utilities',
+  meals: 'Household Meal Planner',
+  tasks: 'Household Task Management',
+  calendar: 'Family Calendar & Events',
+  meetings: 'Committee Meetings & AI Minutes',
+  sacco: 'Home Sacco & Savings Hub',
+  ledger: 'Finances & Budgets',
+  analytics: 'Finances & Budgets',
+  calculator: 'Finances & Budgets',
+  inventory: 'Household Shopping List & Inventory Stock',
+  settings: 'Settings & Backup',
+  backup: 'Settings & Backup',
+  admin: 'System Administrator Dashboard',
 };
 
 export function TopBar({
@@ -126,12 +135,14 @@ export function TopBar({
   const [offlineInfoOpen, setOfflineInfoOpen] = useState(false);
   const [syncPopoverOpen, setSyncPopoverOpen] = useState(false);
   const [callMenuOpen, setCallMenuOpen] = useState(false);
+  const [quickHubOpen, setQuickHubOpen] = useState(false);
   const [deviceNameDraft, setDeviceNameDraft] = useState(currentDeviceName);
   const [notifOpen, setNotifOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const offlineRef = useRef<HTMLDivElement>(null);
   const syncRef = useRef<HTMLDivElement>(null);
   const callMenuRef = useRef<HTMLDivElement>(null);
+  const quickHubRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -169,6 +180,9 @@ export function TopBar({
       if (callMenuRef.current && !callMenuRef.current.contains(e.target as Node)) {
         setCallMenuOpen(false);
       }
+      if (quickHubRef.current && !quickHubRef.current.contains(e.target as Node)) {
+        setQuickHubOpen(false);
+      }
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
@@ -181,6 +195,7 @@ export function TopBar({
       setOfflineInfoOpen(false);
       setSyncPopoverOpen(false);
       setCallMenuOpen(false);
+      setQuickHubOpen(false);
       setNotifOpen(false);
       setSearchOpen(false);
     };
@@ -235,17 +250,22 @@ export function TopBar({
           </button>
 
           <div className="flex items-center gap-2 text-sm min-w-0">
-            <span className="font-display font-semibold text-teal-800 dark:text-teal-300 whitespace-nowrap hidden md:inline">
-              🏡 {householdName}
-            </span>
+            <button
+              type="button"
+              onClick={() => onSelectTab('overview')}
+              className="hidden md:inline-flex items-center gap-1.5 font-display font-semibold text-teal-800 dark:text-teal-300 hover:underline whitespace-nowrap"
+            >
+              <Home className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{householdName}</span>
+            </button>
             <span className="text-slate-300 dark:text-slate-600 hidden md:inline" aria-hidden="true">
               /
             </span>
             <span className="font-display font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[220px] sm:max-w-[360px]">
               {activeTab === 'family' && isSystemAdminMember(activeMember)
-                ? '🏢 Household Directory'
+                ? 'Household Directory'
                 : activeTab === 'settings' && !activeMember?.isAdmin && !isSystemAdminMember(activeMember)
-                ? '⚙️ Settings'
+                ? 'Settings'
                 : TAB_LABELS[activeTab]}
             </span>
           </div>
@@ -345,6 +365,57 @@ export function TopBar({
             </div>
           )}
 
+          {/* One-Stop Quick Hub Menu */}
+          <div ref={quickHubRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setQuickHubOpen((v) => !v)}
+              aria-expanded={quickHubOpen}
+              aria-label="Quick household shortcuts"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-800 hover:bg-teal-900 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">Quick Hub</span>
+            </button>
+
+            {quickHubOpen && (
+              <div className="absolute right-0 top-full z-50 mt-2 w-60 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+                <div className="border-b border-slate-100 px-2.5 py-1.5 text-[11px] font-bold text-slate-500 uppercase tracking-wider dark:border-slate-800 dark:text-slate-400">
+                  Quick Jump
+                </div>
+                <div className="py-1 space-y-0.5">
+                  {(
+                    [
+                      { tab: 'sacco' as ActiveTab, label: 'Home Sacco & Weekly POP', icon: PiggyBank, color: 'text-amber-600' },
+                      { tab: 'requests' as ActiveTab, label: 'Household Requests', icon: ClipboardList, color: 'text-violet-600' },
+                      { tab: 'tasks' as ActiveTab, label: 'Household Tasks', icon: CheckSquare, color: 'text-teal-600' },
+                      { tab: 'bills' as ActiveTab, label: 'Bills & Utilities', icon: Receipt, color: 'text-blue-600' },
+                      { tab: 'meals' as ActiveTab, label: 'Meal Planner', icon: UtensilsCrossed, color: 'text-emerald-600' },
+                      { tab: 'inventory' as ActiveTab, label: 'Shopping & Stock', icon: ShoppingBasket, color: 'text-cyan-600' },
+                      { tab: 'calendar' as ActiveTab, label: 'Family Calendar', icon: CalendarDays, color: 'text-rose-600' },
+                    ] as const
+                  ).map((entry) => {
+                    const Icon = entry.icon;
+                    return (
+                      <button
+                        key={entry.tab}
+                        type="button"
+                        onClick={() => {
+                          setQuickHubOpen(false);
+                          onSelectTab(entry.tab);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-teal-50/80 hover:text-teal-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        <Icon className={`h-3.5 w-3.5 shrink-0 ${entry.color}`} aria-hidden="true" />
+                        <span className="truncate">{entry.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           {onStartVideoCall && familyMembers && familyMembers.length > 0 && (
             <div ref={callMenuRef} className="relative">
               <button
@@ -361,7 +432,7 @@ export function TopBar({
                 <div className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-800 dark:bg-slate-900">
                   <div className="flex items-center justify-between border-b border-slate-100 px-2.5 py-1.5 pb-2 dark:border-slate-800">
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      📞 In-App Secure Call
+                      In-App Secure Call
                     </span>
                     <span className="text-[10px] text-teal-600 dark:text-teal-400 font-mono">HD P2P</span>
                   </div>
@@ -438,7 +509,7 @@ export function TopBar({
               {offlineInfoOpen && (
                 <div className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-amber-200 bg-white p-4 shadow-lg dark:border-amber-800 dark:bg-slate-900">
                   <p className="font-display text-xs font-bold text-slate-900 dark:text-slate-100">
-                    📡 Offline Mode Active
+                    Offline Mode Active
                   </p>
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                     Cached app files and local storage keep Home Management Hub working without internet.
@@ -504,7 +575,7 @@ export function TopBar({
                   <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/80">
                     <div>
                       <p className="font-display text-xs font-bold text-slate-900 dark:text-slate-100">
-                        🔄 Family Devices Sync Status
+                        Family Devices Sync Status
                       </p>
                       <p className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                         Last household sync: {formatExactSyncTimestamp(latestSyncIso)}
@@ -665,7 +736,7 @@ export function TopBar({
                     <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/80">
                       <div>
                         <p className="font-display text-xs font-bold text-slate-900 dark:text-slate-100">
-                          🔔 Notifications for {activeMember.name}
+                          Notifications for {activeMember.name}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
                           {memberPrefs.enabled

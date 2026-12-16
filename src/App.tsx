@@ -5976,6 +5976,16 @@ export default function App() {
               bills={state.bills}
               expenses={state.expenses}
               tasks={state.tasks}
+              saccoWallets={state.saccoWallets || []}
+              saccoDeposits={state.saccoDeposits || []}
+              saccoLoans={state.saccoLoans || []}
+              requests={state.requests}
+              meals={state.meals}
+              shoppingList={state.shoppingList}
+              inventory={state.inventory}
+              events={state.events}
+              meetings={state.meetings || []}
+              unreadMessagesCount={badges.unreadMessages}
               currency={state.preferences.currency}
               monthlySpendingCap={state.preferences.monthlySpendingCap}
               prayerRequests={state.prayerRequests ?? []}

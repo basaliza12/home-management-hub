@@ -591,6 +591,49 @@ export function SaccoView({
     }
   }, [goals, triggerGoalCelebration]);
 
+  // Escape-key dismissal across all Sacco modals
+  useEffect(() => {
+    const anyModalOpen =
+      depositModalOpen ||
+      goalModalOpen ||
+      loanModalOpen ||
+      Boolean(repayLoanTarget) ||
+      statementModalOpen ||
+      reportModalOpen ||
+      Boolean(popViewerAttachment) ||
+      Boolean(contributeGoalId);
+    if (!anyModalOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (popViewerAttachment) {
+        setPopViewerAttachment(null);
+        return;
+      }
+      if (contributeGoalId) {
+        setContributeGoalId(null);
+        return;
+      }
+      setDepositModalOpen(false);
+      setGoalModalOpen(false);
+      setLoanModalOpen(false);
+      setRepayLoanTarget(null);
+      setStatementModalOpen(false);
+      setReportModalOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    depositModalOpen,
+    goalModalOpen,
+    loanModalOpen,
+    repayLoanTarget,
+    statementModalOpen,
+    reportModalOpen,
+    popViewerAttachment,
+    contributeGoalId,
+  ]);
+
   // Quick Loan Repayment Estimator Calculator State (0% Interest-Free)
   const [estPrincipal, setEstPrincipal] = useState<string>('250000');
   const [estMode, setEstMode] = useState<'by-installment' | 'by-duration'>('by-installment');
@@ -2180,27 +2223,45 @@ export function SaccoView({
                       </div>
                     </div>
 
-                    <div className="pt-3 border-t border-white/15 flex flex-wrap items-center justify-between gap-2.5">
-                      <span className="text-xs text-teal-100">
-                        3x Credit Capacity: <strong className="text-white"><AnimatedCurrency amount={myWallet.availableBalance * 3} currency={currency} /></strong>
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openDepositModalForMember(myWallet.memberId)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
-                        >
-                          <Upload className="h-3.5 w-3.5" />
-                          <span>Top Up Week {currentCalWeek}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLoanModalOpen(true)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
-                        >
-                          <CreditCard className="h-3.5 w-3.5" />
-                          <span>0% Loan</span>
-                        </button>
+                    <div className="pt-3 border-t border-white/15 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <span className="text-xs text-teal-100">
+                          3x Credit Capacity: <strong className="text-white"><AnimatedCurrency amount={myWallet.availableBalance * 3} currency={currency} /></strong>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openDepositModalForMember(myWallet.memberId)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+                          >
+                            <Upload className="h-3.5 w-3.5" />
+                            <span>Top Up Week {currentCalWeek}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLoanModalOpen(true)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+                          >
+                            <CreditCard className="h-3.5 w-3.5" />
+                            <span>0% Loan</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-teal-200 mr-1">
+                          Quick Week {currentCalWeek} Tier:
+                        </span>
+                        {WEEKLY_TIERS.map((tier) => (
+                          <button
+                            key={`ov-tier-${tier.id}`}
+                            type="button"
+                            onClick={() => openDepositModalForMember(myWallet.memberId, tier.amount, currentCalWeek)}
+                            className="rounded-lg border border-white/20 bg-white/10 hover:bg-amber-600 hover:border-amber-500 px-2 py-1 text-[11px] font-semibold text-white transition-colors tabular-nums whitespace-nowrap"
+                          >
+                            {formatMoney(tier.amount, currency)}
+                          </button>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -3903,7 +3964,12 @@ export function SaccoView({
 
       {/* WEEKLY DEPOSIT MODAL WITH TIERS AND MANDATORY POP */}
       {depositModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDepositModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
@@ -3916,10 +3982,11 @@ export function SaccoView({
               </div>
               <button
                 type="button"
+                aria-label="Close deposit modal"
                 onClick={() => setDepositModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" />
               </button>
             </div>
 
@@ -4136,7 +4203,12 @@ export function SaccoView({
 
       {/* 0% INTEREST LOAN APPLICATION MODAL (No Guarantor, No Repayment Period) */}
       {loanModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLoanModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
@@ -4149,10 +4221,11 @@ export function SaccoView({
               </div>
               <button
                 type="button"
+                aria-label="Close loan modal"
                 onClick={() => setLoanModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" />
               </button>
             </div>
 
@@ -4225,7 +4298,12 @@ export function SaccoView({
 
       {/* LOAN REPAYMENT MODAL WITH AMOUNT PAID INPUT & MANDATORY PROOF OF REPAYMENT */}
       {repayLoanTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRepayLoanTarget(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
@@ -4238,10 +4316,11 @@ export function SaccoView({
               </div>
               <button
                 type="button"
+                aria-label="Close repayment modal"
                 onClick={() => setRepayLoanTarget(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" />
               </button>
             </div>
             <form onSubmit={handleRepaySubmit} className="space-y-4 text-xs">
@@ -4416,7 +4495,12 @@ export function SaccoView({
 
       {/* INDIVIDUAL WEEKLY PAYMENTS REPORT GENERATOR & EXPORT MODAL */}
       {reportModalOpen && reportMember && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setReportModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-3xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
@@ -4429,10 +4513,11 @@ export function SaccoView({
               </div>
               <button
                 type="button"
+                aria-label="Close weekly payments report"
                 onClick={() => setReportModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" />
               </button>
             </div>
 
@@ -4652,7 +4737,12 @@ export function SaccoView({
 
       {/* POP VIEWER MODAL */}
       {popViewerAttachment && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPopViewerAttachment(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2">
@@ -4663,10 +4753,11 @@ export function SaccoView({
               </div>
               <button
                 type="button"
+                aria-label="Close proof viewer"
                 onClick={() => setPopViewerAttachment(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" />
               </button>
             </div>
 
@@ -4702,18 +4793,29 @@ export function SaccoView({
 
       {/* PASSBOOK STATEMENT MODAL */}
       {statementModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setStatementModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
-                Official Sacco Member Passbook
-              </h3>
+              <div>
+                <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                  Official Sacco Member Passbook
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Verified wallet standing, weekly streak &amp; executive certification
+                </p>
+              </div>
               <button
                 type="button"
+                aria-label="Close member passbook"
                 onClick={() => setStatementModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" />
               </button>
             </div>
 
@@ -4721,23 +4823,54 @@ export function SaccoView({
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-4 border border-slate-200 dark:border-slate-700 space-y-2">
                 <div className="flex justify-between font-bold">
                   <span>Member Account:</span>
-                  <span>{activeMember?.name}</span>
+                  <span>{myWallet?.memberName ?? activeMember?.name}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Wallet Number:</span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                    {myWallet?.walletNumber ?? 'Executive Oversight'}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span>Designation:</span>
-                  <span>{activeMember?.role}</span>
+                  <span>{myWallet?.memberRole ?? activeMember?.role}</span>
+                </div>
+                <div className="flex justify-between border-t border-slate-200/70 dark:border-slate-700/70 pt-2">
+                  <span>Verified Weekly Savings:</span>
+                  <span className="font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                    {formatMoney(mySavings, currency)}
+                  </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Total Verified Weekly Savings:</span>
-                  <span className="font-bold text-amber-700 dark:text-amber-400">{formatMoney(mySavings, currency)}</span>
+                  <span>Pending POP Verification:</span>
+                  <span className="font-semibold text-amber-600 dark:text-amber-300 tabular-nums">
+                    {formatMoney(myWallet?.pendingBalance ?? 0, currency)}
+                  </span>
                 </div>
                 <div className="flex justify-between">
+                  <span>Active 0% Loan Balance:</span>
+                  <span className="font-semibold text-rose-700 dark:text-rose-400 tabular-nums">
+                    {formatMoney(myWallet?.activeLoanBalance ?? 0, currency)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Net Wallet Equity:</span>
+                  <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {formatMoney(myWallet?.netSavings ?? mySavings, currency)}
+                  </span>
+                </div>
+                <div className="flex justify-between border-t border-slate-200/70 dark:border-slate-700/70 pt-2">
                   <span>0% Interest Credit Entitlement (3x):</span>
-                  <span className="font-bold text-teal-700 dark:text-teal-400">{formatMoney(mySavings * 3, currency)}</span>
+                  <span className="font-bold text-teal-700 dark:text-teal-400 tabular-nums">
+                    {formatMoney(mySavings * 3, currency)}
+                  </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Verified Deposits:</span>
-                  <span>{myDepositsCount} Weekly Transactions</span>
+                  <span>Weekly Streak &amp; Pool Share:</span>
+                  <span className="font-mono tabular-nums">
+                    {myWallet?.weeklyStreak ?? myDepositsCount}/52 wks ·{' '}
+                    {totalPoolSavings > 0 ? Math.round((mySavings / totalPoolSavings) * 100) : 0}% of pool
+                  </span>
                 </div>
               </div>
 
@@ -4748,7 +4881,18 @@ export function SaccoView({
                 </p>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatementModalOpen(false);
+                    openMemberWeeklyReport(myWallet?.memberId ?? activeMember?.id);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/50 px-3.5 py-2 text-xs font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-100 transition-colors"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Weekly Report Export</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => window.print()}
@@ -4759,7 +4903,7 @@ export function SaccoView({
                 <button
                   type="button"
                   onClick={() => setStatementModalOpen(false)}
-                  className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50"
+                  className="rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                 >
                   Close
                 </button>
@@ -4771,7 +4915,12 @@ export function SaccoView({
 
       {/* CREATE GOAL MODAL */}
       {goalModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setGoalModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
@@ -4779,10 +4928,11 @@ export function SaccoView({
               </h3>
               <button
                 type="button"
+                aria-label="Close goal modal"
                 onClick={() => setGoalModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" />
               </button>
             </div>
 
@@ -4864,7 +5014,12 @@ export function SaccoView({
 
       {/* ALLOCATE SAVINGS TO GOAL MODAL */}
       {contributeGoalId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setContributeGoalId(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
@@ -4872,10 +5027,11 @@ export function SaccoView({
               </h3>
               <button
                 type="button"
+                aria-label="Close allocation modal"
                 onClick={() => setContributeGoalId(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
               >
-                ✕
+                <X className="h-4 w-4" />
               </button>
             </div>
 
