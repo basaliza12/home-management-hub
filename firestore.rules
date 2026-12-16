@@ -181,6 +181,69 @@ service cloud.firestore {
         && (!data.keys().hasAny(['updatedByUid']) || (data.updatedByUid is string && data.updatedByUid.size() <= 128 && data.updatedByUid == request.auth.uid));
     }
 
+    function isValidSaccoWallet(data) {
+      return data.keys().hasAll([
+          'memberId',
+          'householdId',
+          'householdOwnerUid',
+          'memberName',
+          'memberRole',
+          'walletNumber',
+          'availableBalance',
+          'pendingBalance',
+          'totalLifetimeDeposited',
+          'activeLoanBalance',
+          'netSavings',
+          'weeklyStreak',
+          'status',
+          'autoProvisioned',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'memberId',
+          'householdId',
+          'householdOwnerUid',
+          'memberName',
+          'memberRole',
+          'memberEmail',
+          'walletNumber',
+          'availableBalance',
+          'pendingBalance',
+          'totalLifetimeDeposited',
+          'activeLoanBalance',
+          'netSavings',
+          'weeklyStreak',
+          'preferredTier',
+          'lastDepositDate',
+          'status',
+          'autoProvisioned',
+          'createdAt',
+          'updatedAt',
+          'updatedByUid'
+        ])
+        && isValidId(data.memberId)
+        && isValidId(data.householdId)
+        && isValidId(data.householdOwnerUid)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120
+        && data.memberRole is string && data.memberRole in ['Head of Household', 'Parent', 'Child', 'Relative', 'Household Staff']
+        && data.walletNumber is string && data.walletNumber.size() >= 4 && data.walletNumber.size() <= 40 && data.walletNumber.matches('^[a-zA-Z0-9\\-]+$')
+        && data.availableBalance is number && data.availableBalance >= 0 && data.availableBalance <= 1000000000
+        && data.pendingBalance is number && data.pendingBalance >= 0 && data.pendingBalance <= 1000000000
+        && data.totalLifetimeDeposited is number && data.totalLifetimeDeposited >= 0 && data.totalLifetimeDeposited <= 1000000000
+        && data.activeLoanBalance is number && data.activeLoanBalance >= 0 && data.activeLoanBalance <= 1000000000
+        && data.netSavings is number && data.netSavings >= -1000000000 && data.netSavings <= 1000000000
+        && data.weeklyStreak is number && data.weeklyStreak >= 0 && data.weeklyStreak <= 520
+        && data.status is string && data.status in ['Active', 'Suspended']
+        && data.autoProvisioned is bool
+        && data.createdAt is string && data.createdAt.size() >= 1 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64
+        && (!data.keys().hasAny(['memberEmail']) || (data.memberEmail is string && data.memberEmail.size() <= 160))
+        && (!data.keys().hasAny(['preferredTier']) || (data.preferredTier is string && data.preferredTier.size() <= 80))
+        && (!data.keys().hasAny(['lastDepositDate']) || (data.lastDepositDate is string && data.lastDepositDate.size() <= 20))
+        && (!data.keys().hasAny(['updatedByUid']) || (data.updatedByUid is string && data.updatedByUid.size() <= 128 && data.updatedByUid == request.auth.uid));
+    }
+
     // Admin roster (read-only by self or existing admins)
     match /admins/{uid} {
       allow get: if isValidId(uid) && (isAdmin() || (isSignedIn() && request.auth.uid == uid));
@@ -274,6 +337,50 @@ service cloud.firestore {
           && isValidId(memberId)
           && isVerifiedUser()
           && memberId != 'mem-admin'
+          && isHouseholdAdmin(householdId);
+      }
+
+      // Personal Sacco Wallets automatically created for all household members
+      match /saccoWallets/{walletId} {
+        allow get: if isValidId(householdId) && isValidId(walletId) && (
+          isHouseholdAdmin(householdId)
+          || (
+            isVerifiedUser()
+            && request.auth.token.email is string
+            && existing().memberEmail is string
+            && existing().memberEmail.lower() == request.auth.token.email.lower()
+          )
+        );
+        allow list: if isSignedIn() && (
+          existing().householdOwnerUid == request.auth.uid
+          || isBootstrappedAdminEmail()
+          || (
+            isVerifiedUser()
+            && request.auth.token.email is string
+            && existing().memberEmail is string
+            && existing().memberEmail.lower() == request.auth.token.email.lower()
+          )
+        );
+        allow create: if isValidId(householdId)
+          && isValidId(walletId)
+          && isVerifiedUser()
+          && isValidSaccoWallet(incoming())
+          && incoming().memberId == walletId
+          && incoming().householdId == householdId
+          && isHouseholdAdmin(householdId);
+        allow update: if isValidId(householdId)
+          && isValidId(walletId)
+          && isVerifiedUser()
+          && isValidSaccoWallet(incoming())
+          && incoming().memberId == walletId
+          && incoming().householdId == existing().householdId
+          && incoming().walletNumber == existing().walletNumber
+          && incoming().createdAt == existing().createdAt
+          && incoming().householdOwnerUid == existing().householdOwnerUid
+          && isHouseholdAdmin(householdId);
+        allow delete: if isValidId(householdId)
+          && isValidId(walletId)
+          && isVerifiedUser()
           && isHouseholdAdmin(householdId);
       }
     }

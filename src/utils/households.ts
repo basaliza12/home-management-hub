@@ -17,6 +17,7 @@ import {
   isSystemAdminMember,
 } from './auth';
 import { createDefaultNotificationPrefs } from './notifications';
+import { ensureHouseholdSaccoWallets } from './saccoWallets';
 import {
   DEFAULT_HOUSEHOLD_NAME,
   deduplicateSystemAdminMembers,
@@ -588,6 +589,10 @@ export async function createNewHouseholdWorkspace(params: {
     shoppingList: [],
     inventory: [],
     socialPosts: [],
+    saccoDeposits: [],
+    saccoGoals: [],
+    saccoLoans: [],
+    saccoWallets: ensureHouseholdSaccoWallets([adminMember], [], [], []),
     preferences: {
       householdId,
       currency,

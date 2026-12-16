@@ -33,6 +33,7 @@ import {
 } from '../types/hub';
 import { createSeedDeviceSyncs } from '../utils/deviceSync';
 import { createDefaultNotificationPrefs } from '../utils/notifications';
+import { ensureHouseholdSaccoWallets } from '../utils/saccoWallets';
 
 export const MEAL_PLAN_CATEGORIES: MealFoodCategory[] = [
   'Food',
@@ -3068,6 +3069,7 @@ export function createSeedState(now = new Date()): HubState {
     saccoDeposits,
     saccoGoals,
     saccoLoans,
+    saccoWallets: ensureHouseholdSaccoWallets(familyMembers, [], saccoDeposits, saccoLoans),
     preferences: {
       currency: 'UGX',
       householdName: 'Basaliza Hub',

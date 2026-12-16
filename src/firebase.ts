@@ -29,7 +29,12 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { getDefaultMemberRights, isMumMember } from './data/householdCatalog';
-import type { CurrencyCode, FamilyMember, HubState, MemberRights } from './types/hub';
+import type {
+  CurrencyCode,
+  FamilyMember,
+  MemberRights,
+  SaccoMemberWallet,
+} from './types/hub';
 import { isSystemAdminMember } from './utils/auth';
 import { deduplicateSystemAdminMembers } from './utils/storage';
 
@@ -655,6 +660,217 @@ export function subscribeToFirestoreMembers(
         (d) => d.data() as FirestoreMemberDoc
       );
       onMembers(records);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    }
+  );
+}
+
+export interface FirestoreSaccoWalletDoc {
+  memberId: string;
+  householdId: string;
+  householdOwnerUid: string;
+  memberName: string;
+  memberRole: SaccoMemberWallet['memberRole'];
+  memberEmail?: string;
+  walletNumber: string;
+  availableBalance: number;
+  pendingBalance: number;
+  totalLifetimeDeposited: number;
+  activeLoanBalance: number;
+  netSavings: number;
+  weeklyStreak: number;
+  preferredTier?: string;
+  lastDepositDate?: string;
+  status: 'Active' | 'Suspended';
+  autoProvisioned: boolean;
+  createdAt: string;
+  updatedAt: string;
+  updatedByUid?: string;
+}
+
+const VALID_WALLET_ROLES = new Set([
+  'Head of Household',
+  'Parent',
+  'Child',
+  'Relative',
+  'Household Staff',
+]);
+
+export function sanitizeSaccoWalletForFirestore(
+  wallet: SaccoMemberWallet,
+  householdId = 'hh-primary',
+  householdOwnerUid?: string,
+  memberEmail?: string,
+  updatedByUid?: string
+): FirestoreSaccoWalletDoc {
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const ownerUid = (
+    householdOwnerUid?.trim() ||
+    updatedByUid?.trim() ||
+    auth.currentUser?.uid ||
+    'system'
+  ).slice(0, 128);
+
+  const cleanRole = VALID_WALLET_ROLES.has(wallet.memberRole)
+    ? wallet.memberRole
+    : 'Relative';
+  const cleanWalletNumber = (
+    wallet.walletNumber.replace(/[^a-zA-Z0-9-]/g, '') || 'WAL-SAC-000'
+  ).slice(0, 40);
+
+  const clampAmount = (n: number) =>
+    Math.max(0, Math.min(1000000000, Number.isFinite(n) ? Math.round(n) : 0));
+  const netSavings = Math.max(
+    -1000000000,
+    Math.min(1000000000, Number.isFinite(wallet.netSavings) ? Math.round(wallet.netSavings) : 0)
+  );
+
+  const payload: FirestoreSaccoWalletDoc = {
+    memberId: wallet.memberId.slice(0, 128),
+    householdId: cleanHouseholdId,
+    householdOwnerUid: ownerUid,
+    memberName: (wallet.memberName.trim() || 'Household Member').slice(0, 120),
+    memberRole: cleanRole,
+    walletNumber: cleanWalletNumber,
+    availableBalance: clampAmount(wallet.availableBalance),
+    pendingBalance: clampAmount(wallet.pendingBalance),
+    totalLifetimeDeposited: clampAmount(wallet.totalLifetimeDeposited),
+    activeLoanBalance: clampAmount(wallet.activeLoanBalance),
+    netSavings,
+    weeklyStreak: Math.max(0, Math.min(520, Math.round(wallet.weeklyStreak || 0))),
+    status: wallet.status === 'Suspended' ? 'Suspended' : 'Active',
+    autoProvisioned: wallet.autoProvisioned !== false,
+    createdAt: (wallet.createdAt || new Date().toISOString()).slice(0, 64),
+    updatedAt: (wallet.updatedAt || new Date().toISOString()).slice(0, 64),
+  };
+
+  const cleanEmail = clampString(memberEmail, 160);
+  const cleanTier = clampString(wallet.preferredTier, 80);
+  const cleanLastDate = clampString(wallet.lastDepositDate, 20);
+  if (cleanEmail) payload.memberEmail = cleanEmail;
+  if (cleanTier) payload.preferredTier = cleanTier;
+  if (cleanLastDate) payload.lastDepositDate = cleanLastDate;
+  if (updatedByUid && updatedByUid.length <= 128) {
+    payload.updatedByUid = updatedByUid;
+  }
+
+  return payload;
+}
+
+export async function syncSaccoWalletToFirestore(
+  wallet: SaccoMemberWallet,
+  householdId = 'hh-primary',
+  memberEmail?: string,
+  householdMeta?: HouseholdFirestoreMeta,
+  knownOwnerUid?: string
+): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  if (!auth.currentUser) return;
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const path = `households/${cleanHouseholdId}/saccoWallets/${wallet.memberId}`;
+  try {
+    const ownerUid =
+      knownOwnerUid ?? (await ensureHouseholdDocInFirestore(cleanHouseholdId, householdMeta));
+    const walletRef = doc(db, 'households', cleanHouseholdId, 'saccoWallets', wallet.memberId);
+    const existingSnap = await getDoc(walletRef);
+    const payload = sanitizeSaccoWalletForFirestore(
+      wallet,
+      cleanHouseholdId,
+      ownerUid,
+      memberEmail,
+      auth.currentUser?.uid
+    );
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Partial<FirestoreSaccoWalletDoc>;
+      if (existingData.createdAt) {
+        payload.createdAt = String(existingData.createdAt).slice(0, 64);
+      }
+      if (existingData.householdOwnerUid) {
+        payload.householdOwnerUid = String(existingData.householdOwnerUid).slice(0, 128);
+      }
+      if (existingData.walletNumber) {
+        payload.walletNumber = String(existingData.walletNumber).slice(0, 40);
+      }
+    }
+    await setDoc(walletRef, payload);
+  } catch (error) {
+    if (isFirestoreOfflineOrUnavailable(error)) return;
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncAllSaccoWalletsToFirestore(
+  wallets: SaccoMemberWallet[],
+  members: FamilyMember[],
+  householdId = 'hh-primary',
+  householdMeta?: HouseholdFirestoreMeta
+): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  if (!auth.currentUser || wallets.length === 0) return;
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const memberEmailMap = new Map(members.map((m) => [m.id, m.email]));
+  try {
+    const ownerUid = await ensureHouseholdDocInFirestore(cleanHouseholdId, householdMeta);
+    for (const wallet of wallets) {
+      await syncSaccoWalletToFirestore(
+        wallet,
+        cleanHouseholdId,
+        memberEmailMap.get(wallet.memberId),
+        householdMeta,
+        ownerUid
+      );
+    }
+  } catch (error) {
+    if (isFirestoreOfflineOrUnavailable(error)) return;
+    throw error;
+  }
+}
+
+export async function deleteSaccoWalletFromFirestore(
+  memberId: string,
+  householdId = 'hh-primary'
+): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  if (!auth.currentUser) return;
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const path = `households/${cleanHouseholdId}/saccoWallets/${memberId}`;
+  try {
+    await deleteDoc(doc(db, 'households', cleanHouseholdId, 'saccoWallets', memberId));
+  } catch (error) {
+    if (isFirestoreOfflineOrUnavailable(error)) return;
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToFirestoreSaccoWallets(
+  firebaseUser: User,
+  householdId: string,
+  onWallets: (wallets: FirestoreSaccoWalletDoc[]) => void,
+  onError: (error: unknown) => void,
+  isAppAdmin = false
+): Unsubscribe {
+  const cleanHouseholdId = (householdId.trim() || 'hh-primary').slice(0, 128);
+  const path = `households/${cleanHouseholdId}/saccoWallets`;
+  const walletsRef = collection(db, 'households', cleanHouseholdId, 'saccoWallets');
+  const q = isBootstrappedAdminEmail(firebaseUser.email)
+    ? query(walletsRef, limit(100))
+    : isAppAdmin
+    ? query(walletsRef, where('householdOwnerUid', '==', firebaseUser.uid), limit(100))
+    : query(walletsRef, where('memberEmail', '==', firebaseUser.email ?? ''), limit(100));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const records: FirestoreSaccoWalletDoc[] = snapshot.docs.map(
+        (d) => d.data() as FirestoreSaccoWalletDoc
+      );
+      onWallets(records);
     },
     (error) => {
       try {

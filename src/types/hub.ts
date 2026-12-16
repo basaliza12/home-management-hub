@@ -571,6 +571,10 @@ export interface SaccoMemberWallet {
   weeklyStreak: number;
   preferredTier?: string;
   lastDepositDate?: string;
+  status?: 'Active' | 'Suspended';
+  autoProvisioned?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface SaccoWalletTransaction {
@@ -613,6 +617,7 @@ export interface HubState {
   saccoDeposits?: SaccoDepositEntry[];
   saccoGoals?: SaccoSavingsGoal[];
   saccoLoans?: SaccoLoanEntry[];
+  saccoWallets?: SaccoMemberWallet[];
   preferences: HubPreferences;
   lastCycleSyncAt: string;
   lastSyncedAt?: string;

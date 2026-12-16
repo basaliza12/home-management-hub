@@ -206,6 +206,108 @@
         "updatedAt"
       ]
     },
+    "SaccoWallet": {
+      "title": "SaccoWallet",
+      "description": "Auto-provisioned personal Sacco wallet for each household member including the Head of Household.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "householdId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "householdOwnerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "memberRole": {
+          "type": "string",
+          "enum": ["Head of Household", "Parent", "Child", "Relative", "Household Staff"]
+        },
+        "memberEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "walletNumber": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9\\-]+$"
+        },
+        "availableBalance": {
+          "type": "number"
+        },
+        "pendingBalance": {
+          "type": "number"
+        },
+        "totalLifetimeDeposited": {
+          "type": "number"
+        },
+        "activeLoanBalance": {
+          "type": "number"
+        },
+        "netSavings": {
+          "type": "number"
+        },
+        "weeklyStreak": {
+          "type": "number"
+        },
+        "preferredTier": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "lastDepositDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Active", "Suspended"]
+        },
+        "autoProvisioned": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "memberId",
+        "householdId",
+        "householdOwnerUid",
+        "memberName",
+        "memberRole",
+        "walletNumber",
+        "availableBalance",
+        "pendingBalance",
+        "totalLifetimeDeposited",
+        "activeLoanBalance",
+        "netSavings",
+        "weeklyStreak",
+        "status",
+        "autoProvisioned",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AdminRecord": {
       "title": "AdminRecord",
       "description": "Global administrator authorization record keyed by Firebase Auth UID.",
@@ -236,6 +338,10 @@
     "/households/{householdId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/FamilyMember" },
       "description": "Household-scoped family member profiles and Member Rights / Access Control permissions."
+    },
+    "/households/{householdId}/saccoWallets/{walletId}": {
+      "schema": { "$ref": "#/entities/SaccoWallet" },
+      "description": "Auto-provisioned personal Sacco wallets for all household members including Head of Household."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

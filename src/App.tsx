@@ -36,13 +36,17 @@ import {
   auth,
   cleanupExtraHouseholdsAndDuplicatesInFirestore,
   deleteMemberFromFirestore,
+  deleteSaccoWalletFromFirestore,
   isFirebaseAdminEmail,
   signInWithGoogleForCloudSync,
   signOutFirebaseAuth,
   subscribeToFirestoreMembers,
+  subscribeToFirestoreSaccoWallets,
   syncAllMembersToFirestore,
+  syncAllSaccoWalletsToFirestore,
   syncMemberPresenceToFirestore,
   syncMemberToFirestore,
+  syncSaccoWalletToFirestore,
 } from './firebase';
 import { useOfflineSync } from './hooks/useOfflineSync';
 import { isSupabaseConfigured, supabaseAnonKey, supabaseUrl } from './lib/supabase';
@@ -91,6 +95,11 @@ import {
   requestBrowserNotificationPermission,
   sendBrowserNotification,
 } from './utils/notifications';
+import {
+  areSaccoWalletsEqual,
+  ensureHouseholdSaccoWallets,
+  isSaccoWalletEligibleMember,
+} from './utils/saccoWallets';
 import {
   AccentTheme,
   ActiveTab,
@@ -349,8 +358,9 @@ export default function App() {
   const isTestEnvironment = Boolean(multiStore.testEnvironment);
 
   // System Administrator is a platform operator account, not a Household Member.
+  // Explicitly preserve Head of Household and all household members for directory & Sacco wallets.
   const visibleFamilyMembers = useMemo(
-    () => state.familyMembers.filter((m) => !isSystemAdminMember(m)),
+    () => state.familyMembers.filter((m) => isSaccoWalletEligibleMember(m)),
     [state.familyMembers]
   );
 
@@ -1014,6 +1024,12 @@ export default function App() {
           return {
             ...prev,
             familyMembers: dedupedMerged,
+            saccoWallets: ensureHouseholdSaccoWallets(
+              dedupedMerged,
+              prev.saccoWallets || [],
+              prev.saccoDeposits || [],
+              prev.saccoLoans || []
+            ),
             events: syncMemberBirthdaysToEvents(dedupedMerged, prev.events),
           };
         });
@@ -1036,6 +1052,172 @@ export default function App() {
     return () => unsub();
   }, [firebaseAuthReady, firebaseUser, isOnline, activeHouseholdId, activeMember?.isAdmin, reportError, setState]);
 
+  // Ensure every household member (including Head of Household) always has an auto-created Sacco wallet
+  useEffect(() => {
+    const computedWallets = ensureHouseholdSaccoWallets(
+      state.familyMembers,
+      state.saccoWallets || [],
+      state.saccoDeposits || [],
+      state.saccoLoans || []
+    );
+    if (!areSaccoWalletsEqual(state.saccoWallets || [], computedWallets)) {
+      setState((prev) => {
+        const reconciled = ensureHouseholdSaccoWallets(
+          prev.familyMembers,
+          prev.saccoWallets || [],
+          prev.saccoDeposits || [],
+          prev.saccoLoans || []
+        );
+        if (areSaccoWalletsEqual(prev.saccoWallets || [], reconciled)) {
+          return prev;
+        }
+        return {
+          ...prev,
+          saccoWallets: reconciled,
+        };
+      });
+    }
+  }, [state.familyMembers, state.saccoDeposits, state.saccoLoans, state.saccoWallets, setState]);
+
+  // Subscribe & sync auto-provisioned Sacco wallets with Cloud Firestore
+  const lastSyncedWalletsSignatureRef = useRef<string>('');
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUser || !isOnline) return;
+    const isAdminViewer = Boolean(activeMember?.isAdmin);
+    const knownAdminEmails = stateRef.current.familyMembers
+      .filter((m) => m.isAdmin || isSystemAdminMember(m))
+      .map((m) => m.email)
+      .filter(Boolean);
+
+    let seededWallets = false;
+    const unsub = subscribeToFirestoreSaccoWallets(
+      firebaseUser,
+      activeHouseholdId,
+      (cloudWallets) => {
+        if (cloudWallets.length === 0) {
+          if (
+            !seededWallets &&
+            (isAdminViewer || isFirebaseAdminEmail(firebaseUser.email, knownAdminEmails))
+          ) {
+            seededWallets = true;
+            const localWallets = ensureHouseholdSaccoWallets(
+              stateRef.current.familyMembers,
+              stateRef.current.saccoWallets || [],
+              stateRef.current.saccoDeposits || [],
+              stateRef.current.saccoLoans || []
+            );
+            void syncAllSaccoWalletsToFirestore(
+              localWallets,
+              stateRef.current.familyMembers,
+              activeHouseholdId,
+              {
+                householdName: stateRef.current.preferences.householdName,
+                currency: stateRef.current.preferences.currency,
+              }
+            ).catch(() => {});
+          }
+          return;
+        }
+
+        setState((prev) => {
+          const cloudMap = new Map(cloudWallets.map((w) => [w.memberId, w]));
+          const existingLocal = prev.saccoWallets || [];
+          let changed = false;
+
+          const merged = ensureHouseholdSaccoWallets(
+            prev.familyMembers,
+            existingLocal.map((lw) => {
+              const cw = cloudMap.get(lw.memberId);
+              if (!cw) return lw;
+              if (
+                cw.walletNumber !== lw.walletNumber ||
+                cw.status !== lw.status ||
+                cw.createdAt !== lw.createdAt
+              ) {
+                changed = true;
+                return {
+                  ...lw,
+                  walletNumber: cw.walletNumber || lw.walletNumber,
+                  status: cw.status || lw.status,
+                  createdAt: cw.createdAt || lw.createdAt,
+                };
+              }
+              return lw;
+            }),
+            prev.saccoDeposits || [],
+            prev.saccoLoans || []
+          );
+
+          if (!changed && areSaccoWalletsEqual(existingLocal, merged)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            saccoWallets: merged,
+          };
+        });
+      },
+      (err) => {
+        const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
+        if (
+          !navigator.onLine ||
+          msg.includes('unavailable') ||
+          msg.includes('client is offline') ||
+          msg.includes('could not reach cloud firestore')
+        ) {
+          return;
+        }
+      },
+      isAdminViewer
+    );
+
+    return () => unsub();
+  }, [firebaseAuthReady, firebaseUser, isOnline, activeHouseholdId, activeMember?.isAdmin, setState]);
+
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUser || !isOnline) return;
+    const isAdminViewer = Boolean(activeMember?.isAdmin);
+    const knownAdminEmails = state.familyMembers
+      .filter((m) => m.isAdmin || isSystemAdminMember(m))
+      .map((m) => m.email)
+      .filter(Boolean);
+    if (!isAdminViewer && !isFirebaseAdminEmail(firebaseUser.email, knownAdminEmails)) {
+      return;
+    }
+    const wallets = state.saccoWallets || [];
+    if (wallets.length === 0) return;
+
+    const signature = `${activeHouseholdId}:${wallets
+      .map(
+        (w) =>
+          `${w.memberId}|${w.walletNumber}|${w.availableBalance}|${w.pendingBalance}|${w.activeLoanBalance}|${w.weeklyStreak}|${w.status ?? 'Active'}`
+      )
+      .join(';')}`;
+    if (lastSyncedWalletsSignatureRef.current === signature) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      lastSyncedWalletsSignatureRef.current = signature;
+      void syncAllSaccoWalletsToFirestore(wallets, state.familyMembers, activeHouseholdId, {
+        householdName: state.preferences.householdName,
+        currency: state.preferences.currency,
+      }).catch(() => {});
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    firebaseAuthReady,
+    firebaseUser,
+    isOnline,
+    activeHouseholdId,
+    activeMember?.isAdmin,
+    state.saccoWallets,
+    state.familyMembers,
+    state.preferences.householdName,
+    state.preferences.currency,
+  ]);
+
   const handleConnectFirebaseCloudSync = useCallback(async () => {
     try {
       const user = await signInWithGoogleForCloudSync();
@@ -1045,6 +1227,21 @@ export default function App() {
         .filter(Boolean);
       if (isFirebaseAdminEmail(user.email, knownAdminEmails) || activeMember?.isAdmin) {
         await syncAllMembersToFirestore(
+          stateRef.current.familyMembers,
+          activeHouseholdIdRef.current,
+          {
+            householdName: stateRef.current.preferences.householdName,
+            currency: stateRef.current.preferences.currency,
+          }
+        );
+        const currentWallets = ensureHouseholdSaccoWallets(
+          stateRef.current.familyMembers,
+          stateRef.current.saccoWallets || [],
+          stateRef.current.saccoDeposits || [],
+          stateRef.current.saccoLoans || []
+        );
+        await syncAllSaccoWalletsToFirestore(
+          currentWallets,
           stateRef.current.familyMembers,
           activeHouseholdIdRef.current,
           {
@@ -2350,11 +2547,21 @@ export default function App() {
       notificationPrefs: input.notificationPrefs ?? createDefaultNotificationPrefs(),
     };
 
+    let provisionedWalletNumber = '';
     setState((prev) => {
       const nextMembers = [...prev.familyMembers, finalMember];
+      const nextWallets = ensureHouseholdSaccoWallets(
+        nextMembers,
+        prev.saccoWallets || [],
+        prev.saccoDeposits || [],
+        prev.saccoLoans || []
+      );
+      provisionedWalletNumber =
+        nextWallets.find((w) => w.memberId === finalMember.id)?.walletNumber ?? '';
       return {
         ...prev,
         familyMembers: nextMembers,
+        saccoWallets: nextWallets,
         events: syncMemberBirthdaysToEvents(nextMembers, prev.events),
       };
     });
@@ -2366,12 +2573,26 @@ export default function App() {
       }).catch((err) => {
         reportError(err, { context: 'member-registration' });
       });
+      if (isSaccoWalletEligibleMember(finalMember)) {
+        const walletToSync = ensureHouseholdSaccoWallets(
+          [...state.familyMembers, finalMember],
+          state.saccoWallets || [],
+          state.saccoDeposits || [],
+          state.saccoLoans || []
+        ).find((w) => w.memberId === finalMember.id);
+        if (walletToSync) {
+          void syncSaccoWalletToFirestore(walletToSync, activeHouseholdId, finalMember.email, {
+            householdName: state.preferences.householdName,
+            currency: state.preferences.currency,
+          }).catch(() => {});
+        }
+      }
     }
 
     pushNotification({
       category: 'security',
       title: `New Family Member Registered: ${finalMember.name}`,
-      message: `${activeMember?.name ?? 'Admin'} registered ${finalMember.name} (${finalMember.role}). Login credentials message is ready for Admin to copy and send.`,
+      message: `${activeMember?.name ?? 'Admin'} registered ${finalMember.name} (${finalMember.role})${provisionedWalletNumber ? ` with Sacco Wallet ${provisionedWalletNumber}` : ''}. Login credentials message is ready for Admin to copy and send.`,
       targetTab: 'family',
       recipientMemberIds: [activeMember?.id ?? 'mem-1'],
       actorMemberId: activeMember?.id,
@@ -2555,6 +2776,12 @@ export default function App() {
       return {
         ...prev,
         familyMembers: nextMembers,
+        saccoWallets: ensureHouseholdSaccoWallets(
+          nextMembers,
+          prev.saccoWallets || [],
+          prev.saccoDeposits || [],
+          prev.saccoLoans || []
+        ),
         events: syncMemberBirthdaysToEvents(nextMembers, prev.events),
       };
     });
@@ -2609,6 +2836,12 @@ export default function App() {
       return {
         ...prev,
         familyMembers: nextMembers,
+        saccoWallets: ensureHouseholdSaccoWallets(
+          nextMembers,
+          (prev.saccoWallets || []).filter((w) => w.memberId !== id),
+          prev.saccoDeposits || [],
+          prev.saccoLoans || []
+        ),
         events: syncMemberBirthdaysToEvents(nextMembers, prev.events),
       };
     });
@@ -2617,6 +2850,7 @@ export default function App() {
       void deleteMemberFromFirestore(id, activeHouseholdId).catch((err) => {
         reportError(err, { context: 'household-record' });
       });
+      void deleteSaccoWalletFromFirestore(id, activeHouseholdId).catch(() => {});
     }
   };
 
@@ -4059,18 +4293,27 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
     const depositWeekKey = getSaccoIsoWeekInfo(new Date()).weekKey;
-    setState((prev) => ({
-      ...prev,
-      saccoDeposits: [newDeposit, ...(prev.saccoDeposits || [])],
-      notifications: prev.notifications.map((n) =>
-        n.category === 'sacco' &&
-        n.dedupeKey?.includes(depositWeekKey) &&
-        (n.recipientMemberIds === 'all' || n.recipientMemberIds.includes(input.memberId)) &&
-        !n.readByMemberIds.includes(input.memberId)
-          ? { ...n, readByMemberIds: [...n.readByMemberIds, input.memberId] }
-          : n
-      ),
-    }));
+    setState((prev) => {
+      const nextDeposits = [newDeposit, ...(prev.saccoDeposits || [])];
+      return {
+        ...prev,
+        saccoDeposits: nextDeposits,
+        saccoWallets: ensureHouseholdSaccoWallets(
+          prev.familyMembers,
+          prev.saccoWallets || [],
+          nextDeposits,
+          prev.saccoLoans || []
+        ),
+        notifications: prev.notifications.map((n) =>
+          n.category === 'sacco' &&
+          n.dedupeKey?.includes(depositWeekKey) &&
+          (n.recipientMemberIds === 'all' || n.recipientMemberIds.includes(input.memberId)) &&
+          !n.readByMemberIds.includes(input.memberId)
+            ? { ...n, readByMemberIds: [...n.readByMemberIds, input.memberId] }
+            : n
+        ),
+      };
+    });
     handleAddAuditLog({
       eventType: 'SACCO_DEPOSIT_RECORDED',
       category: 'Operations',
@@ -4079,6 +4322,39 @@ export default function App() {
       target: newDeposit.memberName,
       description: `Recorded weekly Sacco deposit of ${input.amount} (Tier: ${input.tierLabel ?? 'Custom'}) with ${input.proofs?.length ?? 0} POP attached. Status: ${newDeposit.status}.`,
       severity: 'success',
+    });
+  };
+
+  const handleSyncAllSaccoWallets = () => {
+    const synced = ensureHouseholdSaccoWallets(
+      state.familyMembers,
+      state.saccoWallets || [],
+      state.saccoDeposits || [],
+      state.saccoLoans || []
+    );
+    setState((prev) => ({
+      ...prev,
+      saccoWallets: ensureHouseholdSaccoWallets(
+        prev.familyMembers,
+        prev.saccoWallets || [],
+        prev.saccoDeposits || [],
+        prev.saccoLoans || []
+      ),
+    }));
+    if (auth.currentUser) {
+      void syncAllSaccoWalletsToFirestore(synced, state.familyMembers, activeHouseholdId, {
+        householdName: state.preferences.householdName,
+        currency: state.preferences.currency,
+      }).catch(() => {});
+    }
+    handleAddAuditLog({
+      eventType: 'SACCO_WALLETS_PROVISIONED',
+      category: 'Operations',
+      actorName: activeMember?.name ?? 'Sacco Executive',
+      actorId: activeMember?.id,
+      target: `${synced.length} Household Wallets`,
+      description: `Synchronized auto-provisioned Sacco wallets for all household members including Head of Household.`,
+      severity: 'info',
     });
   };
 
@@ -4120,9 +4396,8 @@ export default function App() {
   };
 
   const handleVerifySaccoDeposit = (depositId: string, status: 'Approved' | 'Pending') => {
-    setState((prev) => ({
-      ...prev,
-      saccoDeposits: (prev.saccoDeposits || []).map((d) =>
+    setState((prev) => {
+      const nextDeposits = (prev.saccoDeposits || []).map((d) =>
         d.id === depositId
           ? {
               ...d,
@@ -4131,8 +4406,18 @@ export default function App() {
               verifiedAt: new Date().toISOString(),
             }
           : d
-      ),
-    }));
+      );
+      return {
+        ...prev,
+        saccoDeposits: nextDeposits,
+        saccoWallets: ensureHouseholdSaccoWallets(
+          prev.familyMembers,
+          prev.saccoWallets || [],
+          nextDeposits,
+          prev.saccoLoans || []
+        ),
+      };
+    });
   };
 
   const handleAddSaccoGoal = (input: {
@@ -4189,10 +4474,19 @@ export default function App() {
       requiredApproverRole,
       createdAt: new Date().toISOString(),
     };
-    setState((prev) => ({
-      ...prev,
-      saccoLoans: [newLoan, ...(prev.saccoLoans || [])],
-    }));
+    setState((prev) => {
+      const nextLoans = [newLoan, ...(prev.saccoLoans || [])];
+      return {
+        ...prev,
+        saccoLoans: nextLoans,
+        saccoWallets: ensureHouseholdSaccoWallets(
+          prev.familyMembers,
+          prev.saccoWallets || [],
+          prev.saccoDeposits || [],
+          nextLoans
+        ),
+      };
+    });
 
     handleAddAuditLog({
       eventType: 'SACCO_LOAN_REQUESTED',
@@ -4235,19 +4529,28 @@ export default function App() {
       createdAt: nowIso,
     };
 
-    setState((prev) => ({
-      ...prev,
-      saccoLoans: (prev.saccoLoans || []).map((l) =>
+    setState((prev) => {
+      const nextLoans = (prev.saccoLoans || []).map((l) =>
         l.id === loanId
           ? {
               ...l,
               amountRepaid: nextRepaid,
               repayments: [newRepayment, ...(l.repayments ?? [])],
-              status: fullyRepaid ? 'Repaid' : l.status,
+              status: fullyRepaid ? ('Repaid' as const) : l.status,
             }
           : l
-      ),
-    }));
+      );
+      return {
+        ...prev,
+        saccoLoans: nextLoans,
+        saccoWallets: ensureHouseholdSaccoWallets(
+          prev.familyMembers,
+          prev.saccoWallets || [],
+          prev.saccoDeposits || [],
+          nextLoans
+        ),
+      };
+    });
 
     handleAddAuditLog({
       eventType: 'SACCO_LOAN_REPAYMENT',
@@ -4287,9 +4590,8 @@ export default function App() {
       }
     }
 
-    setState((prev) => ({
-      ...prev,
-      saccoLoans: (prev.saccoLoans || []).map((l) =>
+    setState((prev) => {
+      const nextLoans = (prev.saccoLoans || []).map((l) =>
         l.id === loanId
           ? {
               ...l,
@@ -4299,8 +4601,18 @@ export default function App() {
               rejectionReason: status === 'Rejected' ? reason : l.rejectionReason,
             }
           : l
-      ),
-    }));
+      );
+      return {
+        ...prev,
+        saccoLoans: nextLoans,
+        saccoWallets: ensureHouseholdSaccoWallets(
+          prev.familyMembers,
+          prev.saccoWallets || [],
+          prev.saccoDeposits || [],
+          nextLoans
+        ),
+      };
+    });
 
     handleAddAuditLog({
       eventType: 'SACCO_LOAN_STATUS_UPDATED',
@@ -5890,10 +6202,12 @@ export default function App() {
               deposits={state.saccoDeposits || []}
               goals={state.saccoGoals || []}
               loans={state.saccoLoans || []}
+              wallets={state.saccoWallets || []}
               notifications={state.notifications}
               browserNotificationPermission={browserNotificationPermission}
               onEnableBrowserNotifications={handleEnableBrowserNotifications}
               onSendWeeklyReminders={handleSendSaccoWeeklyReminders}
+              onSyncWallets={handleSyncAllSaccoWallets}
               onAddDeposit={handleAddSaccoDeposit}
               onVerifyDeposit={handleVerifySaccoDeposit}
               onAddGoal={handleAddSaccoGoal}

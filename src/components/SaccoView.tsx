@@ -1,6 +1,7 @@
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  BarChart3,
   Bell,
   BellRing,
   BookOpen,
@@ -12,17 +13,20 @@ import {
   ChevronRight,
   Coins,
   CreditCard,
+  Crown,
   Download,
   Eye,
   FileCheck,
   FileText,
   History,
+  Landmark,
   LayoutGrid,
   Paperclip,
   PartyPopper,
   PiggyBank,
   Plus,
   Printer,
+  RefreshCw,
   Scale,
   Search,
   ShieldCheck,
@@ -55,6 +59,7 @@ import {
   getDepositStatusForSaccoWeek,
   getSaccoIsoWeekInfo,
 } from '../utils/notifications';
+import { ensureHouseholdSaccoWallets } from '../utils/saccoWallets';
 import { formatMoney } from '../utils/storage';
 import { MemberAvatar } from './MemberAvatar';
 import {
@@ -72,10 +77,12 @@ interface SaccoViewProps {
   deposits?: SaccoDepositEntry[];
   goals?: SaccoSavingsGoal[];
   loans?: SaccoLoanEntry[];
+  wallets?: SaccoMemberWallet[];
   notifications?: MemberNotification[];
   browserNotificationPermission?: NotificationPermission | 'unsupported';
   onEnableBrowserNotifications?: () => Promise<NotificationPermission | 'unsupported'>;
   onSendWeeklyReminders?: (targetMemberId?: string) => void;
+  onSyncWallets?: () => void;
   onAddDeposit: (input: {
     memberId: string;
     amount: number;
@@ -449,10 +456,12 @@ export function SaccoView({
   deposits = [],
   goals = [],
   loans = [],
+  wallets = [],
   notifications = [],
   browserNotificationPermission = 'default',
   onEnableBrowserNotifications,
   onSendWeeklyReminders,
+  onSyncWallets,
   onAddDeposit,
   onVerifyDeposit,
   onAddGoal,
@@ -465,8 +474,8 @@ export function SaccoView({
   const currentWeekInfo = useMemo(() => getSaccoIsoWeekInfo(new Date()), []);
   const currentCalWeek = currentWeekInfo.weekNumber;
   const [subTab, setSubTab] = useState<
-    'all' | 'wallets' | 'weekly-savings' | 'loans' | 'analytics' | 'goals' | 'history' | 'articles'
-  >('all');
+    'overview' | 'wallets' | 'loans' | 'analytics' | 'charter'
+  >('overview');
 
   // Modals
   const [depositModalOpen, setDepositModalOpen] = useState(false);
@@ -483,10 +492,18 @@ export function SaccoView({
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [popViewerAttachment, setPopViewerAttachment] = useState<ProofAttachment | null>(null);
 
-  // Selected wallet member (defaults to activeMember)
+  // Selected wallet member (defaults to activeMember if wallet holder, else first household member)
   const [selectedWalletMemberId, setSelectedWalletMemberId] = useState<string>(
     activeMember?.id ?? members[0]?.id ?? ''
   );
+
+  // Directory, Loans & Audit Filters
+  const [walletSearch, setWalletSearch] = useState('');
+  const [walletStatusFilter, setWalletStatusFilter] = useState<'all' | 'due' | 'logged'>('all');
+  const [loanStatusFilter, setLoanStatusFilter] = useState<'all' | 'needs-action' | 'active' | 'repaid'>('all');
+  const [ledgerTypeFilter, setLedgerTypeFilter] = useState<'All' | SaccoWalletTransaction['type']>('All');
+  const [ledgerSearch, setLedgerSearch] = useState('');
+  const [walletSyncNotice, setWalletSyncNotice] = useState<string | null>(null);
 
   // Weekly Payments Report State
   const [reportMemberId, setReportMemberId] = useState<string>(
@@ -498,6 +515,11 @@ export function SaccoView({
   const [reportNotice, setReportNotice] = useState<string | null>(null);
 
   // Deposit Form State (Weekly model)
+  const [depositTargetMemberId, setDepositTargetMemberId] = useState<string>(
+    activeMember?.role !== 'System Administrator'
+      ? activeMember?.id ?? members[0]?.id ?? ''
+      : members[0]?.id ?? ''
+  );
   const [selectedTier, setSelectedTier] = useState<number>(20000);
   const [customAmount, setCustomAmount] = useState('');
   const [isCustomTier, setIsCustomTier] = useState(false);
@@ -527,7 +549,7 @@ export function SaccoView({
 
   // Articles search state
   const [articlesSearch, setArticlesSearch] = useState('');
-  const [expandedArticle, setExpandedArticle] = useState<number | null>(null);
+  const [expandedArticle, setExpandedArticle] = useState<number | null>(1);
 
   // Celebratory Confetti State for Achieved Goals
   const [confettiBurstKey, setConfettiBurstKey] = useState(0);
@@ -625,47 +647,11 @@ export function SaccoView({
     return set;
   }, [notifications, currentWeekInfo.weekKey]);
 
-  // Individual Sacco Member Wallets computation
-  const memberWallets = useMemo<SaccoMemberWallet[]>(() => {
-    return members.map((m, idx) => {
-      const memberDeposits = deposits.filter((d) => d.memberId === m.id);
-      const approvedDeposits = memberDeposits.filter((d) => d.status === 'Approved');
-      const pendingDeposits = memberDeposits.filter((d) => d.status === 'Pending');
-
-      const availableBalance = approvedDeposits.reduce((s, d) => s + d.amount, 0);
-      const pendingBalance = pendingDeposits.reduce((s, d) => s + d.amount, 0);
-      const totalLifetimeDeposited = availableBalance + pendingBalance;
-
-      const activeLoanBalance = loans
-        .filter((l) => l.memberId === m.id && (l.status === 'Approved' || l.status === 'Disbursed'))
-        .reduce((s, l) => s + Math.max(0, l.amountRequested - (l.amountRepaid ?? 0)), 0);
-
-      const distinctWeeks = new Set(
-        approvedDeposits.map((d) => d.weekNumber ?? d.date)
-      ).size;
-
-      const sortedDeposits = [...memberDeposits].sort((a, b) =>
-        b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
-      );
-
-      const cleanId = m.id.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(-3).padStart(3, '0');
-
-      return {
-        memberId: m.id,
-        memberName: m.name,
-        memberRole: m.role,
-        walletNumber: `WAL-SAC-${String(idx + 1).padStart(2, '0')}-${cleanId}`,
-        availableBalance,
-        pendingBalance,
-        totalLifetimeDeposited,
-        activeLoanBalance,
-        netSavings: availableBalance - activeLoanBalance,
-        weeklyStreak: distinctWeeks,
-        preferredTier: sortedDeposits[0]?.tierLabel,
-        lastDepositDate: sortedDeposits[0]?.date,
-      };
-    });
-  }, [members, deposits, loans]);
+  // Persisted & Auto-Provisioned Individual Sacco Member Wallets (including Head of Household)
+  const memberWallets = useMemo<SaccoMemberWallet[]>(
+    () => ensureHouseholdSaccoWallets(members, wallets, deposits, loans),
+    [members, wallets, deposits, loans]
+  );
 
   const walletByMemberId = useMemo(() => {
     const map: Record<string, SaccoMemberWallet> = {};
@@ -912,6 +898,29 @@ export function SaccoView({
     e.target.value = '';
   };
 
+  const openDepositModalForMember = useCallback(
+    (targetMemberId?: string, tierAmt?: number, weekNum?: number) => {
+      const fallbackId =
+        activeMember && !isSysAdmin
+          ? activeMember.id
+          : members[0]?.id ?? '';
+      const resolvedId =
+        targetMemberId && members.some((m) => m.id === targetMemberId)
+          ? targetMemberId
+          : fallbackId;
+      setDepositTargetMemberId(resolvedId);
+      if (tierAmt !== undefined) {
+        setSelectedTier(tierAmt);
+        setIsCustomTier(false);
+      }
+      if (weekNum !== undefined) {
+        setDepositWeek(weekNum);
+      }
+      setDepositModalOpen(true);
+    },
+    [activeMember, isSysAdmin, members]
+  );
+
   const handleDepositSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const finalAmount = isCustomTier ? Number(customAmount) : selectedTier;
@@ -921,8 +930,13 @@ export function SaccoView({
       return;
     }
 
-    if (!activeMember) {
-      onReportError?.(new Error('Please select an active member profile first.'));
+    const effectiveTargetId = canInspectOtherReports
+      ? depositTargetMemberId || activeMember?.id || members[0]?.id
+      : activeMember?.id;
+
+    const targetMember = members.find((m) => m.id === effectiveTargetId);
+    if (!targetMember) {
+      onReportError?.(new Error('Please select a household member wallet to credit.'));
       return;
     }
 
@@ -936,7 +950,7 @@ export function SaccoView({
     const tierLabel = tierObj ? `${tierObj.name}: ${formatMoney(finalAmount, currency)}` : `Custom: ${formatMoney(finalAmount, currency)}`;
 
     onAddDeposit({
-      memberId: activeMember.id,
+      memberId: targetMember.id,
       amount: finalAmount,
       paymentMethod: depositMethod,
       weekNumber: depositWeek,
@@ -952,7 +966,9 @@ export function SaccoView({
     setDepositNotes('');
     setCustomAmount('');
     setUploadError(null);
-    setDepositNotice(`Week ${depositWeek} deposit of ${formatMoney(finalAmount, currency)} submitted with Proof of Payment.`);
+    setDepositNotice(
+      `Week ${depositWeek} deposit of ${formatMoney(finalAmount, currency)} credited to ${targetMember.name} with Proof of Payment.`
+    );
     setTimeout(() => setDepositNotice(null), 5000);
   };
 
@@ -1461,133 +1477,201 @@ export function SaccoView({
     );
   }, [articlesSearch]);
 
+  const pendingDepositsList = useMemo(
+    () => deposits.filter((d) => d.status === 'Pending'),
+    [deposits]
+  );
+
+  const pendingLoansForMyApproval = useMemo(
+    () =>
+      loans.filter((l) => {
+        if (l.status !== 'Pending Approval') return false;
+        const isApplicantDad =
+          l.memberId === 'mem-1' ||
+          l.memberName === 'Head of Household' ||
+          l.requiredApproverRole === 'Sacco Treasurer (Mum)';
+        return isApplicantDad
+          ? isCurrentActiveMum || isSysAdmin
+          : isCurrentActiveDad || isSysAdmin;
+      }),
+    [loans, isCurrentActiveDad, isCurrentActiveMum, isSysAdmin]
+  );
+
+  const filteredDirectoryMembers = useMemo(() => {
+    const q = walletSearch.trim().toLowerCase();
+    return members
+      .filter((m) => {
+        const w = walletByMemberId[m.id];
+        if (!w) return false;
+        const status = memberWeekStatusMap[m.id] ?? 'Missing';
+        if (walletStatusFilter === 'due' && status !== 'Missing') return false;
+        if (walletStatusFilter === 'logged' && status === 'Missing') return false;
+        if (!q) return true;
+        return (
+          m.name.toLowerCase().includes(q) ||
+          m.role.toLowerCase().includes(q) ||
+          w.walletNumber.toLowerCase().includes(q)
+        );
+      })
+      .sort(
+        (a, b) =>
+          (walletByMemberId[b.id]?.availableBalance ?? 0) -
+          (walletByMemberId[a.id]?.availableBalance ?? 0)
+      );
+  }, [members, walletByMemberId, memberWeekStatusMap, walletSearch, walletStatusFilter]);
+
+  const filteredLoans = useMemo(() => {
+    return loans
+      .filter((l) => {
+        if (loanStatusFilter === 'needs-action') return l.status === 'Pending Approval';
+        if (loanStatusFilter === 'active') return l.status === 'Disbursed' || l.status === 'Approved';
+        if (loanStatusFilter === 'repaid') return l.status === 'Repaid' || l.status === 'Rejected';
+        return true;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [loans, loanStatusFilter]);
+
+  const filteredWalletTransactions = useMemo(() => {
+    const q = ledgerSearch.trim().toLowerCase();
+    return inspectedWalletTransactions.filter((tx) => {
+      if (ledgerTypeFilter !== 'All' && tx.type !== ledgerTypeFilter) return false;
+      if (!q) return true;
+      return (
+        tx.type.toLowerCase().includes(q) ||
+        tx.status.toLowerCase().includes(q) ||
+        tx.date.toLowerCase().includes(q) ||
+        (tx.notes?.toLowerCase().includes(q) ?? false) ||
+        (tx.reference?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [inspectedWalletTransactions, ledgerTypeFilter, ledgerSearch]);
+
+  const totalActionItemsCount =
+    (isActiveMemberMissingThisWeek ? 1 : 0) +
+    (isCurrentActiveMum || isCurrentActiveDad || isSysAdmin ? pendingDepositsList.length : 0) +
+    pendingLoansForMyApproval.length;
+
   return (
     <div className="space-y-6">
       <ConfettiBurstOverlay burstKey={confettiBurstKey} />
-      {/* Executive Leadership Banner */}
-      <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-r from-amber-50 via-teal-50/40 to-slate-50 dark:border-amber-900/60 dark:from-slate-900 dark:via-amber-950/20 dark:to-slate-900 p-5 shadow-xs">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+
+      {/* Executive Leadership Header */}
+      <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-r from-amber-50/90 via-teal-50/40 to-white dark:border-amber-900/60 dark:from-slate-900 dark:via-amber-950/20 dark:to-slate-900 p-5 shadow-xs">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-center gap-3.5">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-700 text-white shadow-md shrink-0">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-700 text-white shadow-sm shrink-0">
               <PiggyBank className="h-6 w-6" aria-hidden="true" />
             </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-                  🏦 Home Sacco &amp; Savings Hub
-                </h1>
-                <span className="rounded-full bg-amber-100 dark:bg-amber-950/80 px-2.5 py-0.5 text-xs font-bold text-amber-800 dark:text-amber-300">
-                  Weekly Deposit Club
-                </span>
-                <span className="rounded-full bg-teal-100 dark:bg-teal-950/80 px-2.5 py-0.5 text-xs font-bold text-teal-800 dark:text-teal-300">
-                  0% Interest Credit
-                </span>
-              </div>
+            <div className="min-w-0">
+              <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                Home Sacco &amp; Savings Hub
+              </h1>
               <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                Weekly tiered savings (UGX 5k–50k) with Proof of Payment, interest-free credit, and strict dual-executive governance.
+                Weekly Deposit Club · 0% Interest Credit · Auto-Provisioned Member Wallets ({memberWallets.length} Active)
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setDepositModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-700 px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-amber-800 transition-all duration-300 hover:scale-[1.02]"
+              onClick={() => openDepositModalForMember(activeMember?.id)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-amber-800 transition-colors whitespace-nowrap shrink-0"
             >
-              <Upload className="h-4 w-4" />
+              <Upload className="h-3.5 w-3.5" />
               <span>Make Weekly Deposit</span>
             </button>
             <button
               type="button"
               onClick={() => setLoanModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-teal-800 transition-all duration-300 hover:scale-[1.02]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
             >
-              <CreditCard className="h-4 w-4" />
+              <CreditCard className="h-3.5 w-3.5" />
               <span>Apply for 0% Loan</span>
             </button>
             <button
               type="button"
               onClick={() => openMemberWeeklyReport(activeMember?.id)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 dark:border-teal-700 bg-teal-50/70 dark:bg-teal-950/40 px-3.5 py-2.5 text-xs font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-100 transition-all duration-300 hover:scale-[1.02]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 dark:border-teal-700 bg-teal-50/70 dark:bg-teal-950/40 px-3 py-2 text-xs font-semibold text-teal-900 dark:text-teal-200 hover:bg-teal-100 transition-colors whitespace-nowrap shrink-0"
             >
-              <Download className="h-4 w-4 text-teal-700 dark:text-teal-400" />
-              <span>Weekly Payment Report</span>
+              <Download className="h-3.5 w-3.5 text-teal-700 dark:text-teal-400" />
+              <span>Weekly Report</span>
             </button>
             <button
               type="button"
               onClick={handleExportExecutiveAuditPdf}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-xs font-semibold text-amber-900 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-slate-700 transition-all duration-300 hover:scale-[1.02]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-amber-900 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
             >
-              <Scale className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+              <Scale className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" />
               <span>Audit PDF</span>
             </button>
             <button
               type="button"
               onClick={() => setStatementModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 transition-all duration-300 hover:scale-[1.02]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
             >
-              <FileText className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+              <FileText className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" />
               <span>Passbook</span>
             </button>
           </div>
         </div>
 
-        {/* Executive Roles Cards */}
-        <div className="mt-4 pt-4 border-t border-amber-200/60 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          <div className="flex items-center gap-3 rounded-xl bg-white/80 dark:bg-slate-800/80 p-3 border border-amber-100 dark:border-slate-700/60">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold text-sm">
-              👑
+        {/* Executive Roles Bar */}
+        <div className="mt-4 pt-4 border-t border-amber-200/60 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="flex items-center gap-3 rounded-xl bg-white/80 dark:bg-slate-800/70 px-3.5 py-2.5 border border-amber-100 dark:border-slate-700/60">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 shrink-0">
+              <Crown className="h-4 w-4" />
             </span>
             <div className="min-w-0">
               <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-400">
                 Sacco Chairman
               </span>
-              <p className="font-bold text-xs text-slate-900 dark:text-slate-100 truncate">
-                {dadMember ? dadMember.name : 'Dad (Household Head)'}
+              <p className="font-semibold text-xs text-slate-900 dark:text-slate-100 truncate">
+                {dadMember ? dadMember.name : 'Dad (Head of Household)'}
               </p>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                 Approves Member Loans · Governance
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 rounded-xl bg-white/80 dark:bg-slate-800/80 p-3 border border-teal-100 dark:border-slate-700/60">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-teal-100 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 font-bold text-sm">
-              💼
+          <div className="flex items-center gap-3 rounded-xl bg-white/80 dark:bg-slate-800/70 px-3.5 py-2.5 border border-teal-100 dark:border-slate-700/60">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-100 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 shrink-0">
+              <Landmark className="h-4 w-4" />
             </span>
             <div className="min-w-0">
               <span className="text-[10px] font-bold uppercase tracking-wider text-teal-800 dark:text-teal-400">
                 Sacco Treasurer
               </span>
-              <p className="font-bold text-xs text-slate-900 dark:text-slate-100 truncate">
+              <p className="font-semibold text-xs text-slate-900 dark:text-slate-100 truncate">
                 {mumMember ? mumMember.name : 'Mum (Parent)'}
               </p>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                 Verifies POPs · Approves Chairman Loans
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 rounded-xl bg-white/80 dark:bg-slate-800/80 p-3 border border-slate-200 dark:border-slate-700/60 sm:col-span-2 lg:col-span-1">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 font-bold text-sm">
-              ⚖️
+          <div className="flex items-center gap-3 rounded-xl bg-white/80 dark:bg-slate-800/70 px-3.5 py-2.5 border border-slate-200 dark:border-slate-700/60">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 shrink-0">
+              <Scale className="h-4 w-4" />
             </span>
             <div className="min-w-0">
               <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
                 Approval Protocol
               </span>
-              <p className="font-bold text-xs text-slate-900 dark:text-slate-100">
+              <p className="font-semibold text-xs text-slate-900 dark:text-slate-100 truncate">
                 Dual Separation of Powers
               </p>
               <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                Dad approved by Mum · Others approved by Dad
+                Dad approved by Mum · Others by Dad
               </p>
             </div>
           </div>
         </div>
       </div>
 
+      {/* Inline Feedback Notices */}
       {depositNotice && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200 animate-fadeIn">
           {depositNotice}
@@ -1612,6 +1696,12 @@ export function SaccoView({
         </div>
       )}
 
+      {walletSyncNotice && (
+        <div className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-3 text-xs font-semibold text-teal-900 dark:border-teal-900 dark:bg-teal-950/60 dark:text-teal-200 animate-fadeIn">
+          {walletSyncNotice}
+        </div>
+      )}
+
       {/* ACTIVE MEMBER WEEKLY DEPOSIT TIER REMINDER BANNER */}
       {isActiveMemberMissingThisWeek && activeMember && (
         <div className="flex flex-col gap-3 rounded-2xl border border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50/70 to-amber-50 p-4 shadow-xs dark:border-amber-800 dark:from-amber-950/60 dark:via-slate-900 dark:to-amber-950/40 sm:flex-row sm:items-center sm:justify-between">
@@ -1620,16 +1710,11 @@ export function SaccoView({
               <BellRing className="h-5 w-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
-                  Week {currentCalWeek} Sacco Deposit Reminder
-                </p>
-                <span className="rounded-md bg-amber-200/80 dark:bg-amber-900/80 px-2 py-0.5 text-[10px] font-bold text-amber-950 dark:text-amber-200">
-                  Tier Due
-                </span>
-              </div>
+              <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                Week {currentCalWeek} Sacco Deposit Reminder · Tier Due
+              </p>
               <p className="mt-0.5 text-[11px] text-slate-700 dark:text-slate-300">
-                {activeMember.name}, you haven&apos;t logged your Week {currentCalWeek} savings tier (UGX 5,000–50,000) with Proof of Payment yet.
+                {activeMember.name}, log your Week {currentCalWeek} savings tier (UGX 5,000–50,000) with Proof of Payment to credit wallet {myWallet?.walletNumber}.
               </p>
             </div>
           </div>
@@ -1639,24 +1724,16 @@ export function SaccoView({
               <button
                 key={quickAmt}
                 type="button"
-                onClick={() => {
-                  setSelectedTier(quickAmt);
-                  setIsCustomTier(false);
-                  setDepositWeek(currentCalWeek);
-                  setDepositModalOpen(true);
-                }}
-                className="rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 transition-colors"
+                onClick={() => openDepositModalForMember(activeMember.id, quickAmt, currentCalWeek)}
+                className="rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 transition-colors whitespace-nowrap"
               >
                 {formatMoney(quickAmt, currency)}
               </button>
             ))}
             <button
               type="button"
-              onClick={() => {
-                setDepositWeek(currentCalWeek);
-                setDepositModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors shadow-xs"
+              onClick={() => openDepositModalForMember(activeMember.id, undefined, currentCalWeek)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors shadow-xs whitespace-nowrap"
             >
               <Upload className="h-3.5 w-3.5" />
               <span>Log Week {currentCalWeek} POP</span>
@@ -1676,7 +1753,7 @@ export function SaccoView({
                 Savings Goal Achieved: {achievedGoalBanner.title}
               </p>
               <p className="text-[11px] text-emerald-800 dark:text-emerald-300">
-                100% of the {formatMoney(achievedGoalBanner.targetAmount, currency)} household target has been reached!
+                100% of the {formatMoney(achievedGoalBanner.targetAmount, currency)} household target has been reached.
               </p>
             </div>
           </div>
@@ -1684,7 +1761,7 @@ export function SaccoView({
             <button
               type="button"
               onClick={() => setConfettiBurstKey((k) => k + 1)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
             >
               <PartyPopper className="h-3.5 w-3.5" />
               <span>Replay Confetti</span>
@@ -1701,9 +1778,9 @@ export function SaccoView({
         </div>
       )}
 
-      {/* KPI STAT WIDGETS ROW (Animated Currency & Progress Bars) */}
+      {/* KPI STAT ROW (Animated Currency & Progress Bars) */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs transition-all duration-300 hover:scale-[1.01] hover:shadow-lg space-y-2.5">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Sacco Pool</span>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400">
@@ -1719,35 +1796,49 @@ export function SaccoView({
             heightClassName="h-1.5"
             label="Liquid pool ratio"
           />
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            {totalPoolSavings > 0 ? `${Math.round((netLiquidity / totalPoolSavings) * 100)}% liquid` : 'Pooled across all weekly deposits'}
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {totalPoolSavings > 0 ? `${Math.round((netLiquidity / totalPoolSavings) * 100)}% liquid across ${memberWallets.length} wallets` : `${memberWallets.length} active member wallets`}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs transition-all duration-300 hover:scale-[1.01] hover:shadow-lg space-y-2.5">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              My Wallet ({myWallet?.walletNumber ?? 'Active'})
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate pr-2">
+              {myWallet ? `My Wallet (${myWallet.walletNumber})` : 'Household Wallets'}
             </span>
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400 shrink-0">
               <Wallet className="h-4 w-4" />
             </div>
           </div>
           <div className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            <AnimatedCurrency amount={mySavings} currency={currency} />
+            {myWallet ? (
+              <AnimatedCurrency amount={mySavings} currency={currency} />
+            ) : (
+              <span className="tabular-nums">{memberWallets.length} Active</span>
+            )}
           </div>
           <AnimatedProgressBar
-            percentage={Math.min(100, Math.round(((myWallet?.weeklyStreak ?? 0) / 52) * 100))}
+            percentage={
+              myWallet
+                ? Math.min(100, Math.round((myWallet.weeklyStreak / 52) * 100))
+                : members.length > 0
+                ? Math.round((memberWallets.length / members.length) * 100)
+                : 0
+            }
             barClassName="bg-teal-600"
             heightClassName="h-1.5"
-            label="Annual weekly streak"
+            label={myWallet ? 'Annual weekly streak' : 'Household wallet coverage'}
           />
-          <p className="text-[11px] text-teal-700 dark:text-teal-400 font-semibold">
-            0% Credit Limit: <AnimatedCurrency amount={mySavings * 3} currency={currency} /> (3x)
+          <p className="text-[11px] text-teal-700 dark:text-teal-400 font-semibold tabular-nums">
+            {myWallet ? (
+              <>0% Credit Limit: <AnimatedCurrency amount={mySavings * 3} currency={currency} /> (3x)</>
+            ) : (
+              <>Including {dadMember?.name ?? 'Head of Household'}</>
+            )}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs transition-all duration-300 hover:scale-[1.01] hover:shadow-lg space-y-2.5">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">0% Interest Loans Out</span>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-400">
@@ -1763,19 +1854,19 @@ export function SaccoView({
             heightClassName="h-1.5"
             label="Loan utilization"
           />
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
             Net Liquidity: <AnimatedCurrency amount={netLiquidity} currency={currency} />
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs transition-all duration-300 hover:scale-[1.01] hover:shadow-lg space-y-2.5">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Current Week Cycle</span>
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400">
               <Calendar className="h-4 w-4" />
             </div>
           </div>
-          <div className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+          <div className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
             Week {currentCalWeek} <span className="text-xs font-normal text-slate-400">/ 52</span>
           </div>
           <AnimatedProgressBar
@@ -1784,258 +1875,661 @@ export function SaccoView({
             heightClassName="h-1.5"
             label="Year progress"
           />
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
             5% Buffer: <AnimatedCurrency amount={reserveFund} currency={currency} />
           </p>
         </div>
       </div>
 
-      {/* WIDGET WORKSPACE FILTER BAR */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+      {/* ORGANIZED 5-TAB SACCO WORKSPACE NAVIGATION */}
+      <div
+        role="tablist"
+        aria-label="Sacco workspace sections"
+        className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3"
+      >
         {(
           [
-            { id: 'all', label: '🧩 All Sacco Widgets' },
-            { id: 'analytics', label: '📊 Analytics & Compliance' },
-            { id: 'wallets', label: '👛 Member Wallets' },
-            { id: 'weekly-savings', label: '📅 Weekly Savings & POP' },
-            { id: 'loans', label: '💳 Loans & Repayments' },
-            { id: 'goals', label: '🎯 Savings Goals' },
-            { id: 'history', label: '📒 Wallet & Audit Log' },
-            { id: 'articles', label: '📜 Articles & By-Laws' },
+            {
+              id: 'overview',
+              label: 'Overview',
+              icon: LayoutGrid,
+              badge: totalActionItemsCount > 0 ? String(totalActionItemsCount) : undefined,
+              badgeTone: 'bg-amber-500 text-white',
+            },
+            {
+              id: 'wallets',
+              label: 'Wallets & Weekly Tiers',
+              icon: Wallet,
+              badge:
+                pendingDepositsCount > 0
+                  ? `${pendingDepositsCount} POP`
+                  : missingWeeklyMembers.length > 0
+                  ? `${missingWeeklyMembers.length} Due`
+                  : undefined,
+              badgeTone:
+                pendingDepositsCount > 0
+                  ? 'bg-rose-500 text-white'
+                  : 'bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300',
+            },
+            {
+              id: 'loans',
+              label: '0% Loans & Estimator',
+              icon: CreditCard,
+              badge:
+                pendingLoansForMyApproval.length > 0
+                  ? String(pendingLoansForMyApproval.length)
+                  : undefined,
+              badgeTone: 'bg-teal-600 text-white',
+            },
+            {
+              id: 'analytics',
+              label: 'Analytics & Goals',
+              icon: BarChart3,
+            },
+            {
+              id: 'charter',
+              label: 'Ledger & Articles',
+              icon: BookOpen,
+            },
           ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setSubTab(tab.id)}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all duration-200 ${
-              subTab === tab.id
-                ? 'bg-amber-700 text-white shadow-xs'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-            }`}
-          >
-            <span>{tab.label}</span>
-            {tab.id === 'weekly-savings' && missingWeeklyMembers.length > 0 && (
-              <span className="rounded-md bg-amber-100 dark:bg-amber-950/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-300">
-                {missingWeeklyMembers.length} Due
-              </span>
-            )}
-            {tab.id === 'weekly-savings' && pendingDepositsCount > 0 && (
-              <span className="rounded-md bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                {pendingDepositsCount} POP
-              </span>
-            )}
-          </button>
-        ))}
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const isActive = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => setSubTab(tab.id)}
+              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all duration-200 whitespace-nowrap shrink-0 ${
+                isActive
+                  ? 'bg-amber-700 text-white shadow-xs'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span>{tab.label}</span>
+              {'badge' in tab && tab.badge && (
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                    isActive ? 'bg-white/20 text-white' : tab.badgeTone
+                  }`}
+                >
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* MODULAR BENTO WIDGET GRID */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        {/* WIDGET 1: MY PERSONAL SACCO WALLET (Animated Currency & Progress Bars) */}
-        {(subTab === 'all' || subTab === 'wallets') && myWallet && (
-          <div className={subTab === 'all' ? 'xl:col-span-7' : 'xl:col-span-12'}>
-            <SaccoWidget
-              title={`My Sacco Wallet (${myWallet.walletNumber})`}
-              subtitle={`${myWallet.memberName} · ${myWallet.memberRole} · Animated real-time wallet balances`}
-              icon={<Wallet className="h-5 w-5" />}
-              iconClassName="bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
-              badge={
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="rounded-md bg-teal-100 dark:bg-teal-950/70 px-2 py-0.5 text-[10px] font-bold text-teal-800 dark:text-teal-300">
-                    {myWallet.weeklyStreak} / 52 Weeks
-                  </span>
-                  {isActiveMemberMissingThisWeek ? (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 dark:bg-amber-950/80 px-2 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-300">
-                      <BellRing className="h-3 w-3" />
-                      <span>Wk {currentCalWeek} Due</span>
+      {/* WORKSPACE CONTENT GRID */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 items-stretch">
+        {/* OVERVIEW: CONDITIONAL EXECUTIVE PRIORITY ACTION QUEUE */}
+        {subTab === 'overview' &&
+          (pendingLoansForMyApproval.length > 0 ||
+            ((isCurrentActiveMum || isCurrentActiveDad || isSysAdmin) && pendingDepositsList.length > 0)) && (
+            <div className="xl:col-span-12">
+              <div className="rounded-2xl border border-amber-200 dark:border-amber-900/70 bg-amber-50/60 dark:bg-amber-950/20 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FileCheck className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+                    <h2 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                      Executive Action Queue
+                    </h2>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {pendingDepositsList.length} POP verification{pendingDepositsList.length === 1 ? '' : 's'} · {pendingLoansForMyApproval.length} loan approval{pendingLoansForMyApproval.length === 1 ? '' : 's'}
                     </span>
-                  ) : (
-                    <span className="rounded-md bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
-                      Wk {currentCalWeek} Logged
-                    </span>
-                  )}
-                </div>
-              }
-              actions={
-                <button
-                  type="button"
-                  onClick={() => openMemberWeeklyReport(activeMember?.id)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100 transition-colors"
-                >
-                  <Download className="h-3 w-3" />
-                  <span>Weekly Report</span>
-                </button>
-              }
-            >
-              <div className="rounded-2xl border border-teal-800/40 bg-gradient-to-br from-slate-900 via-teal-950 to-amber-950 p-5 text-white shadow-md space-y-5">
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
-                    <span className="text-[10px] uppercase tracking-wider text-teal-200">Verified Balance</span>
-                    <p className="mt-1 font-display text-base sm:text-lg font-bold text-white">
-                      <AnimatedCurrency amount={myWallet.availableBalance} currency={currency} />
-                    </p>
                   </div>
-                  <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
-                    <span className="text-[10px] uppercase tracking-wider text-amber-200">Pending POP</span>
-                    <p className="mt-1 font-display text-base sm:text-lg font-bold text-amber-200">
-                      <AnimatedCurrency amount={myWallet.pendingBalance} currency={currency} />
-                    </p>
-                  </div>
-                  <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
-                    <span className="text-[10px] uppercase tracking-wider text-rose-200">Active 0% Loan</span>
-                    <p className="mt-1 font-display text-base sm:text-lg font-bold text-rose-200">
-                      <AnimatedCurrency amount={myWallet.activeLoanBalance} currency={currency} />
-                    </p>
-                  </div>
-                  <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
-                    <span className="text-[10px] uppercase tracking-wider text-emerald-200">Net Equity</span>
-                    <p className="mt-1 font-display text-base sm:text-lg font-bold text-emerald-300">
-                      <AnimatedCurrency amount={myWallet.netSavings} currency={currency} />
-                    </p>
+                  <div className="flex items-center gap-2">
+                    {pendingDepositsList.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('wallets')}
+                        className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:underline whitespace-nowrap"
+                      >
+                        Review in Wallets →
+                      </button>
+                    )}
+                    {pendingLoansForMyApproval.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('loans')}
+                        className="text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:underline whitespace-nowrap"
+                      >
+                        Open Loans →
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* Animated Wallet Progress Bars */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-teal-200 font-medium">Annual Weekly Streak</span>
-                      <span className="font-mono font-bold text-white">
-                        {myWallet.weeklyStreak} / 52 wks ({Math.min(100, Math.round((myWallet.weeklyStreak / 52) * 100))}%)
-                      </span>
-                    </div>
-                    <AnimatedProgressBar
-                      percentage={(myWallet.weeklyStreak / 52) * 100}
-                      barClassName="bg-amber-400"
-                      trackClassName="bg-white/15"
-                      heightClassName="h-2"
-                      label="Annual weekly deposit streak"
-                    />
-                  </div>
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                  {(isCurrentActiveMum || isCurrentActiveDad || isSysAdmin) &&
+                    pendingDepositsList.slice(0, 4).map((d) => (
+                      <div
+                        key={`queue-dep-${d.id}`}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-amber-200/80 dark:border-amber-800/70 bg-white dark:bg-slate-900 px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                            POP Check · {d.memberName} · <span className="text-amber-700 dark:text-amber-400 tabular-nums">{formatMoney(d.amount, currency)}</span>
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {d.weekNumber ? `Week ${d.weekNumber}` : d.date} · {d.paymentMethod}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {d.proofs && d.proofs.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setPopViewerAttachment(d.proofs![0])}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100"
+                            >
+                              <Eye className="h-3 w-3 text-teal-600" />
+                              <span>POP</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onVerifyDeposit?.(d.id, 'Approved')}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>Verify</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
 
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-teal-200 font-medium">Share of Sacco Pool</span>
-                      <span className="font-mono font-bold text-white">
-                        {totalPoolSavings > 0 ? Math.round((myWallet.availableBalance / totalPoolSavings) * 100) : 0}%
-                      </span>
-                    </div>
-                    <AnimatedProgressBar
-                      percentage={totalPoolSavings > 0 ? (myWallet.availableBalance / totalPoolSavings) * 100 : 0}
-                      barClassName="bg-emerald-400"
-                      trackClassName="bg-white/15"
-                      heightClassName="h-2"
-                      label="Wallet pool share"
-                    />
-                  </div>
-                </div>
-
-                <div className="pt-3 border-t border-white/15 flex flex-wrap items-center justify-between gap-2.5">
-                  <span className="text-xs text-teal-100">
-                    3x Credit Capacity: <strong className="text-white"><AnimatedCurrency amount={myWallet.availableBalance * 3} currency={currency} /></strong>
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setDepositModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                  {pendingLoansForMyApproval.slice(0, 4).map((l) => (
+                    <div
+                      key={`queue-loan-${l.id}`}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-teal-200/80 dark:border-teal-800/70 bg-white dark:bg-slate-900 px-3.5 py-2.5"
                     >
-                      <Upload className="h-3.5 w-3.5" />
-                      <span>Top Up Week {currentCalWeek}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLoanModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
-                    >
-                      <CreditCard className="h-3.5 w-3.5" />
-                      <span>0% Loan</span>
-                    </button>
-                  </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                          0% Loan · {l.memberName} · <span className="text-teal-700 dark:text-teal-400 tabular-nums">{formatMoney(l.amountRequested, currency)}</span>
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {l.purpose}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateLoanStatus(l.id, 'Disbursed')}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                        >
+                          <Check className="h-3 w-3" />
+                          <span>Approve</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateLoanStatus(l.id, 'Rejected', 'Declined during executive review')}
+                          className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 px-2 py-1 text-[11px] font-semibold text-white transition-colors"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
-            </SaccoWidget>
-          </div>
+            </div>
+          )}
+
+        {/* OVERVIEW ROW: PERSONAL SACCO WALLET (or Executive Oversight for SysAdmin) + GOVERNANCE */}
+        {subTab === 'overview' && (
+          <>
+            <div className="xl:col-span-7 flex flex-col">
+              {myWallet ? (
+                <SaccoWidget
+                  className="flex-1"
+                  title={`My Sacco Wallet (${myWallet.walletNumber})`}
+                  subtitle={`${myWallet.memberName} · ${myWallet.memberRole} · Auto-provisioned & synced`}
+                  icon={<Wallet className="h-5 w-5" />}
+                  iconClassName="bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
+                  badge={
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="rounded-md bg-teal-100 dark:bg-teal-950/70 px-2 py-0.5 text-[10px] font-bold text-teal-800 dark:text-teal-300">
+                        {myWallet.weeklyStreak} / 52 Weeks
+                      </span>
+                      {isActiveMemberMissingThisWeek ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 dark:bg-amber-950/80 px-2 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-300">
+                          <BellRing className="h-3 w-3" />
+                          <span>Wk {currentCalWeek} Due</span>
+                        </span>
+                      ) : (
+                        <span className="rounded-md bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                          Wk {currentCalWeek} Logged
+                        </span>
+                      )}
+                    </div>
+                  }
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => openMemberWeeklyReport(activeMember?.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100 transition-colors whitespace-nowrap"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>Weekly Report</span>
+                    </button>
+                  }
+                >
+                  <div className="rounded-2xl border border-teal-800/40 bg-gradient-to-br from-slate-900 via-teal-950 to-amber-950 p-5 text-white shadow-md space-y-5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                        <span className="text-[10px] uppercase tracking-wider text-teal-200">Verified Balance</span>
+                        <p className="mt-1 font-display text-base sm:text-lg font-bold text-white">
+                          <AnimatedCurrency amount={myWallet.availableBalance} currency={currency} />
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                        <span className="text-[10px] uppercase tracking-wider text-amber-200">Pending POP</span>
+                        <p className="mt-1 font-display text-base sm:text-lg font-bold text-amber-200">
+                          <AnimatedCurrency amount={myWallet.pendingBalance} currency={currency} />
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                        <span className="text-[10px] uppercase tracking-wider text-rose-200">Active 0% Loan</span>
+                        <p className="mt-1 font-display text-base sm:text-lg font-bold text-rose-200">
+                          <AnimatedCurrency amount={myWallet.activeLoanBalance} currency={currency} />
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white/10 p-3 backdrop-blur-xs">
+                        <span className="text-[10px] uppercase tracking-wider text-emerald-200">Net Equity</span>
+                        <p className="mt-1 font-display text-base sm:text-lg font-bold text-emerald-300">
+                          <AnimatedCurrency amount={myWallet.netSavings} currency={currency} />
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-teal-200 font-medium">Annual Weekly Streak</span>
+                          <span className="font-mono font-bold text-white">
+                            {myWallet.weeklyStreak} / 52 wks ({Math.min(100, Math.round((myWallet.weeklyStreak / 52) * 100))}%)
+                          </span>
+                        </div>
+                        <AnimatedProgressBar
+                          percentage={(myWallet.weeklyStreak / 52) * 100}
+                          barClassName="bg-amber-400"
+                          trackClassName="bg-white/15"
+                          heightClassName="h-2"
+                          label="Annual weekly deposit streak"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-teal-200 font-medium">Share of Sacco Pool</span>
+                          <span className="font-mono font-bold text-white">
+                            {totalPoolSavings > 0 ? Math.round((myWallet.availableBalance / totalPoolSavings) * 100) : 0}%
+                          </span>
+                        </div>
+                        <AnimatedProgressBar
+                          percentage={totalPoolSavings > 0 ? (myWallet.availableBalance / totalPoolSavings) * 100 : 0}
+                          barClassName="bg-emerald-400"
+                          trackClassName="bg-white/15"
+                          heightClassName="h-2"
+                          label="Wallet pool share"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-white/15 flex flex-wrap items-center justify-between gap-2.5">
+                      <span className="text-xs text-teal-100">
+                        3x Credit Capacity: <strong className="text-white"><AnimatedCurrency amount={myWallet.availableBalance * 3} currency={currency} /></strong>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openDepositModalForMember(myWallet.memberId)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>Top Up Week {currentCalWeek}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLoanModalOpen(true)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+                        >
+                          <CreditCard className="h-3.5 w-3.5" />
+                          <span>0% Loan</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </SaccoWidget>
+              ) : (
+                <SaccoWidget
+                  className="flex-1"
+                  title="Household Sacco Treasury Oversight"
+                  subtitle="System Administrator view across all auto-provisioned member wallets"
+                  icon={<Wallet className="h-5 w-5" />}
+                  iconClassName="bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-400"
+                  actions={
+                    onSyncWallets && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSyncWallets();
+                          setWalletSyncNotice(`Verified and synchronized ${memberWallets.length} household Sacco wallets.`);
+                          setTimeout(() => setWalletSyncNotice(null), 4000);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100 transition-colors"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>Sync Wallets</span>
+                      </button>
+                    )
+                  }
+                >
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+                        <span className="text-[10px] text-slate-500 block">Provisioned Wallets</span>
+                        <strong className="font-display text-lg text-slate-900 dark:text-slate-100 tabular-nums">
+                          {memberWallets.length}
+                        </strong>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+                        <span className="text-[10px] text-slate-500 block">Pending POPs</span>
+                        <strong className="font-display text-lg text-amber-700 dark:text-amber-400 tabular-nums">
+                          {pendingDepositsCount}
+                        </strong>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+                        <span className="text-[10px] text-slate-500 block">Week {currentCalWeek} Due</span>
+                        <strong className="font-display text-lg text-rose-700 dark:text-rose-400 tabular-nums">
+                          {missingWeeklyMembers.length}
+                        </strong>
+                      </div>
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+                        <span className="text-[10px] text-slate-500 block">Active Goals</span>
+                        <strong className="font-display text-lg text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {goals.length}
+                        </strong>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSubTab('wallets')}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors"
+                      >
+                        <Wallet className="h-3.5 w-3.5" />
+                        <span>Open Wallets Directory</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openDepositModalForMember(members[0]?.id)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        <Upload className="h-3.5 w-3.5 text-amber-700" />
+                        <span>Log Deposit for Member</span>
+                      </button>
+                    </div>
+                  </div>
+                </SaccoWidget>
+              )}
+            </div>
+
+            <div className="xl:col-span-5 flex flex-col">
+              <SaccoWidget
+                className="flex-1"
+                title="Sacco Governance & Rules"
+                subtitle="Executive controls & charter highlights"
+                icon={<ShieldCheck className="h-5 w-5" />}
+                iconClassName="bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-400"
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('charter')}
+                    className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap"
+                  >
+                    8 Articles →
+                  </button>
+                }
+              >
+                <div className="flex h-full flex-col justify-between gap-4">
+                  <ul className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300">
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Auto-Provisioned Wallets:</strong> Every household member including Head of Household holds an active wallet.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Weekly Deposit Tiers:</strong> UGX 5,000 – UGX 50,000 per week with mandatory Proof of Payment.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-indigo-700 dark:text-indigo-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>0% Interest Loans:</strong> No guarantor &amp; no fixed repayment period; attach Proof of Repayment when paying back.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Dual Loan Approval:</strong> Dad approved by Mum (Treasurer); members approved by Dad (Chairman).
+                      </span>
+                    </li>
+                  </ul>
+
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('charter')}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+                  >
+                    <BookOpen className="h-4 w-4" />
+                    <span>Open Ledger &amp; Sacco Articles</span>
+                  </button>
+                </div>
+              </SaccoWidget>
+            </div>
+
+            {/* OVERVIEW SNAPSHOT: AUTO-PROVISIONED HOUSEHOLD WALLETS */}
+            <div className="xl:col-span-12">
+              <SaccoWidget
+                title="Household Member Wallets Snapshot"
+                subtitle="Every household member—including Head of Household—automatically maintains an active Sacco wallet"
+                icon={<LayoutGrid className="h-5 w-5" />}
+                iconClassName="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400"
+                badge={
+                  <span className="rounded-md bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                    {memberWallets.length} Active Wallets
+                  </span>
+                }
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('wallets')}
+                    className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap"
+                  >
+                    Manage All Wallets →
+                  </button>
+                }
+              >
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      <tr>
+                        <th className="pb-2.5 pr-3">Member &amp; Role</th>
+                        <th className="pb-2.5 pr-3">Wallet Number</th>
+                        <th className="pb-2.5 pr-3">Week {currentCalWeek}</th>
+                        <th className="pb-2.5 pr-3 text-right">Verified Savings</th>
+                        <th className="pb-2.5 pr-3 text-right">Active 0% Loan</th>
+                        <th className="pb-2.5 pr-3 text-right">Net Equity</th>
+                        <th className="pb-2.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {members
+                        .slice()
+                        .sort((a, b) => (walletByMemberId[b.id]?.availableBalance ?? 0) - (walletByMemberId[a.id]?.availableBalance ?? 0))
+                        .map((m) => {
+                          const w = walletByMemberId[m.id];
+                          if (!w) return null;
+                          const weekStatus = memberWeekStatusMap[m.id] ?? 'Missing';
+                          const isSelf = activeMember?.id === m.id;
+                          return (
+                            <tr key={`snap-${m.id}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                              <td className="py-3 pr-3">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <MemberAvatar member={m} size="sm" />
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                      {m.name} {isSelf ? '(You)' : ''}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                      {m.role}
+                                      {isDadMember(m) ? ' · Chairman' : isMumMember(m) ? ' · Treasurer' : ''}
+                                    </p>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3 pr-3 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                                {w.walletNumber}
+                              </td>
+                              <td className="py-3 pr-3 whitespace-nowrap">
+                                {weekStatus === 'Approved' ? (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 dark:bg-emerald-950/70 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                                    <Check className="h-3 w-3" />
+                                    <span>Paid</span>
+                                  </span>
+                                ) : weekStatus === 'Pending' ? (
+                                  <span className="rounded-md bg-teal-100 dark:bg-teal-950/70 px-2 py-0.5 text-[10px] font-bold text-teal-800 dark:text-teal-300">
+                                    POP Pending
+                                  </span>
+                                ) : (
+                                  <span className="rounded-md bg-amber-100 dark:bg-amber-950/80 px-2 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-300">
+                                    Tier Due
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 pr-3 text-right font-semibold text-slate-900 dark:text-slate-100 tabular-nums whitespace-nowrap">
+                                {formatMoney(w.availableBalance, currency)}
+                              </td>
+                              <td className="py-3 pr-3 text-right font-semibold text-rose-700 dark:text-rose-400 tabular-nums whitespace-nowrap">
+                                {formatMoney(w.activeLoanBalance, currency)}
+                              </td>
+                              <td className="py-3 pr-3 text-right font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                                {formatMoney(w.netSavings, currency)}
+                              </td>
+                              <td className="py-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {(isSelf || canInspectOtherReports) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openDepositModalForMember(m.id, undefined, currentCalWeek)}
+                                      className="rounded-lg bg-amber-700 hover:bg-amber-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                                    >
+                                      Top Up
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedWalletMemberId(m.id);
+                                      setSubTab('charter');
+                                    }}
+                                    className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                  >
+                                    Ledger
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              </SaccoWidget>
+            </div>
+          </>
         )}
 
-        {/* WIDGET 2: SACCO GOVERNANCE & BY-LAWS HIGHLIGHTS */}
-        {subTab === 'all' && (
-          <div className="xl:col-span-5">
-            <SaccoWidget
-              title="Sacco Governance & Rules"
-              subtitle="Executive controls & charter highlights"
-              icon={<ShieldCheck className="h-5 w-5" />}
-              iconClassName="bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-400"
-              actions={
-                <button
-                  type="button"
-                  onClick={() => setSubTab('articles')}
-                  className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline"
-                >
-                  8 Articles →
-                </button>
-              }
-            >
-              <div className="space-y-4">
-                <ul className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300">
-                  <li className="flex items-start gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>Weekly Deposit Tiers:</strong> UGX 5,000 – UGX 50,000 per week with mandatory POP.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>0% Interest Loans:</strong> No guarantor &amp; no fixed repayment period; attach Proof of Repayment when paying back.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-indigo-700 dark:text-indigo-400 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>Dual Loan Approval:</strong> Dad approved by Mum (Treasurer); members approved by Dad (Chairman).
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
-                    <span>
-                      <strong>Wallets &amp; Reports:</strong> Individual digital wallets with self-service CSV/HTML weekly reports.
-                    </span>
-                  </li>
-                </ul>
-
-                <button
-                  type="button"
-                  onClick={() => setSubTab('articles')}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
-                >
-                  <BookOpen className="h-4 w-4" />
-                  <span>Open Full Sacco Articles</span>
-                </button>
-              </div>
-            </SaccoWidget>
-          </div>
-        )}
-
-        {/* WIDGET 3: ALL HOUSEHOLD MEMBER WALLETS & SAVERS LEADERBOARD */}
-        {(subTab === 'all' || subTab === 'wallets') && (
+        {/* TAB 2: WALLETS & WEEKLY TIERS DIRECTORY */}
+        {subTab === 'wallets' && (
           <div className="xl:col-span-12">
             <SaccoWidget
-              title="Member Sacco Wallets & Leaderboard"
-              subtitle="Every member has a live Sacco wallet with animated balances, savings progress bars, and weekly report export"
+              title="Household Member Sacco Wallets & Leaderboard"
+              subtitle="Auto-provisioned live wallets for all household members including Head of Household, with animated balances and weekly export"
               icon={<LayoutGrid className="h-5 w-5" />}
               iconClassName="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400"
               badge={
                 <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                  {members.length} Active Wallets
+                  {filteredDirectoryMembers.length} of {memberWallets.length} Wallets
                 </span>
+              }
+              actions={
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3 w-3 text-slate-400" />
+                    <input
+                      type="text"
+                      value={walletSearch}
+                      onChange={(e) => setWalletSearch(e.target.value)}
+                      placeholder="Search member or WAL..."
+                      aria-label="Search member wallets"
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 py-1 pl-7 pr-2.5 text-[11px] text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none w-44"
+                    />
+                  </div>
+                  <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'due', label: 'Week Due' },
+                        { id: 'logged', label: 'Logged' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setWalletStatusFilter(opt.id)}
+                        className={`rounded-md px-2 py-1 transition-colors whitespace-nowrap ${
+                          walletStatusFilter === opt.id
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {canInspectOtherReports && onSyncWallets && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSyncWallets();
+                        setWalletSyncNotice(`Verified and synchronized ${memberWallets.length} household Sacco wallets.`);
+                        setTimeout(() => setWalletSyncNotice(null), 4000);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/50 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100 transition-colors whitespace-nowrap"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Sync Wallets</span>
+                    </button>
+                  )}
+                </div>
               }
             >
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-                {members
-                  .slice()
-                  .sort((a, b) => (walletByMemberId[b.id]?.availableBalance ?? 0) - (walletByMemberId[a.id]?.availableBalance ?? 0))
-                  .map((m, idx) => {
+                {filteredDirectoryMembers.length === 0 ? (
+                  <div className="col-span-full py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No household member wallets match your current search or filter.
+                  </div>
+                ) : (
+                  filteredDirectoryMembers.map((m, idx) => {
                     const w = walletByMemberId[m.id];
                     if (!w) return null;
                     const isSelected = activeInspectedWalletId === m.id;
@@ -2061,10 +2555,10 @@ export function SaccoView({
                     return (
                       <div
                         key={m.id}
-                        className={`rounded-2xl border p-4 transition-all duration-300 hover:shadow-md flex flex-col justify-between gap-3 ${
+                        className={`rounded-2xl border p-4 transition-all duration-200 hover:shadow-md flex flex-col justify-between gap-3 ${
                           isSelected
                             ? 'border-amber-600 bg-amber-50/40 dark:border-amber-600 dark:bg-amber-950/20 shadow-sm'
-                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
                         }`}
                       >
                         <div className="space-y-3">
@@ -2080,23 +2574,22 @@ export function SaccoView({
                                     {m.name} {isSelf ? '(You)' : ''}
                                   </p>
                                   {isDad && (
-                                    <span className="rounded bg-amber-100 dark:bg-amber-950 px-1.5 py-0.2 text-[9px] font-bold text-amber-800 dark:text-amber-300">
+                                    <span className="rounded bg-amber-100 dark:bg-amber-950 px-1.5 py-0.5 text-[9px] font-bold text-amber-800 dark:text-amber-300">
                                       Chairman
                                     </span>
                                   )}
                                   {isMum && (
-                                    <span className="rounded bg-teal-100 dark:bg-teal-950 px-1.5 py-0.2 text-[9px] font-bold text-teal-800 dark:text-teal-300">
+                                    <span className="rounded bg-teal-100 dark:bg-teal-950 px-1.5 py-0.5 text-[9px] font-bold text-teal-800 dark:text-teal-300">
                                       Treasurer
                                     </span>
                                   )}
                                 </div>
-                                <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
                                   {w.walletNumber} · {m.role}
                                 </p>
                               </div>
                             </div>
 
-                            {/* Weekly Tier Reminder Status Badge */}
                             <div className="shrink-0">
                               {weekStatus === 'Missing' ? (
                                 <span
@@ -2123,26 +2616,26 @@ export function SaccoView({
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-2 text-xs">
-                            <div className="rounded-lg bg-white dark:bg-slate-900/90 p-2 border border-slate-100 dark:border-slate-800">
+                          <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-y border-slate-100 dark:border-slate-800 py-2.5 text-xs">
+                            <div>
                               <span className="text-[10px] text-slate-400 block">Verified Savings</span>
                               <strong className="text-slate-900 dark:text-slate-100">
                                 <AnimatedCurrency amount={w.availableBalance} currency={currency} />
                               </strong>
                             </div>
-                            <div className="rounded-lg bg-white dark:bg-slate-900/90 p-2 border border-slate-100 dark:border-slate-800">
+                            <div>
                               <span className="text-[10px] text-slate-400 block">Pending POP</span>
                               <strong className="text-amber-700 dark:text-amber-400">
                                 <AnimatedCurrency amount={w.pendingBalance} currency={currency} />
                               </strong>
                             </div>
-                            <div className="rounded-lg bg-white dark:bg-slate-900/90 p-2 border border-slate-100 dark:border-slate-800">
+                            <div>
                               <span className="text-[10px] text-slate-400 block">Active Loan</span>
                               <strong className="text-rose-700 dark:text-rose-400">
                                 <AnimatedCurrency amount={w.activeLoanBalance} currency={currency} />
                               </strong>
                             </div>
-                            <div className="rounded-lg bg-white dark:bg-slate-900/90 p-2 border border-slate-100 dark:border-slate-800">
+                            <div>
                               <span className="text-[10px] text-slate-400 block">Net Equity</span>
                               <strong className="text-emerald-700 dark:text-emerald-400">
                                 <AnimatedCurrency amount={w.netSavings} currency={currency} />
@@ -2150,8 +2643,7 @@ export function SaccoView({
                             </div>
                           </div>
 
-                          {/* Wallet Progress Bars */}
-                          <div className="space-y-2 pt-1">
+                          <div className="space-y-2">
                             <div className="space-y-1">
                               <div className="flex items-center justify-between text-[10px]">
                                 <span className="text-slate-500 dark:text-slate-400">Weekly Consistency</span>
@@ -2201,23 +2693,36 @@ export function SaccoView({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 pt-1">
+                        <div className="flex items-center gap-1.5 pt-1">
+                          {(isSelf || canInspectOtherReports) && (
+                            <button
+                              type="button"
+                              onClick={() => openDepositModalForMember(m.id, undefined, currentCalWeek)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-700 hover:bg-amber-800 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
+                            >
+                              <Plus className="h-3 w-3" />
+                              <span>Top Up</span>
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => setSelectedWalletMemberId(m.id)}
-                            className={`flex-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                            onClick={() => {
+                              setSelectedWalletMemberId(m.id);
+                              setSubTab('charter');
+                            }}
+                            className={`flex-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                               isSelected
-                                ? 'bg-amber-700 text-white'
-                                : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100'
+                                ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                                : 'border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                             }`}
                           >
-                            {isSelected ? 'Inspecting Ledger' : 'Inspect Ledger'}
+                            Inspect Ledger
                           </button>
                           {(isSelf || canInspectOtherReports) && (
                             <button
                               type="button"
                               onClick={() => openMemberWeeklyReport(m.id)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/50 px-2.5 py-1.5 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-100 transition-colors"
+                              className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/50 px-2.5 py-1.5 text-[11px] font-semibold text-teal-800 dark:text-teal-300 hover:bg-teal-100 transition-colors whitespace-nowrap"
                               title="Generate & export weekly payments report"
                             >
                               <Download className="h-3 w-3" />
@@ -2227,15 +2732,16 @@ export function SaccoView({
                         </div>
                       </div>
                     );
-                  })}
+                  })
+                )}
               </div>
             </SaccoWidget>
           </div>
         )}
 
-        {/* WIDGET 4: WEEKLY SAVINGS TIERS & POP QUEUE */}
-        {(subTab === 'all' || subTab === 'weekly-savings') && (
-          <div className={subTab === 'all' ? 'xl:col-span-6' : 'xl:col-span-12'}>
+        {/* WEEKLY SAVINGS TIERS & POP QUEUE (In Wallets & Weekly Tiers tab) */}
+        {subTab === 'wallets' && (
+          <div className="xl:col-span-12">
             <SaccoWidget
               title="Weekly Savings & POP Verification"
               subtitle={`Week ${currentCalWeek} · Tiers UGX 5,000 – 50,000 with Proof of Payment`}
@@ -2253,15 +2759,15 @@ export function SaccoView({
                   <button
                     type="button"
                     onClick={() => openMemberWeeklyReport(activeMember?.id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100"
+                    className="inline-flex items-center gap-1 rounded-lg border border-teal-300 dark:border-teal-700 bg-teal-50 dark:bg-teal-950/40 px-2.5 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 hover:bg-teal-100 whitespace-nowrap"
                   >
                     <Download className="h-3 w-3" />
                     <span>Export</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDepositModalOpen(true)}
-                    className="rounded-lg bg-amber-700 hover:bg-amber-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                    onClick={() => openDepositModalForMember(activeMember?.id)}
+                    className="rounded-lg bg-amber-700 hover:bg-amber-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
                   >
                     + Deposit
                   </button>
@@ -2269,27 +2775,22 @@ export function SaccoView({
               }
             >
               <div className="space-y-5">
-                {/* Clickable Weekly Tiers */}
                 <div>
                   <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
                     Select Weekly Tier (UGX 5,000 – UGX 50,000)
                   </h4>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                     {WEEKLY_TIERS.map((tier) => (
                       <button
                         key={tier.id}
                         type="button"
-                        onClick={() => {
-                          setSelectedTier(tier.amount);
-                          setIsCustomTier(false);
-                          setDepositModalOpen(true);
-                        }}
-                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 text-center transition-all duration-200 hover:border-amber-600 hover:scale-[1.02]"
+                        onClick={() => openDepositModalForMember(activeMember?.id, tier.amount, currentCalWeek)}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 text-center transition-all duration-200 hover:border-amber-600"
                       >
-                        <span className="rounded-full bg-amber-100 dark:bg-amber-950/70 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                        <span className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
                           {tier.badge}
                         </span>
-                        <p className="mt-1 font-display text-xs font-bold text-slate-900 dark:text-slate-100">
+                        <p className="mt-1 font-display text-xs font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                           {formatMoney(tier.amount, currency)}
                         </p>
                       </button>
@@ -2501,9 +3002,10 @@ export function SaccoView({
         )}
 
         {/* WIDGET 5: 0% INTEREST LOANS & REPAYMENT PLANS WITH PROOF */}
-        {(subTab === 'all' || subTab === 'loans') && (
-          <div className={subTab === 'all' ? 'xl:col-span-6' : 'xl:col-span-7'}>
+        {subTab === 'loans' && (
+          <div className="xl:col-span-7 flex flex-col">
             <SaccoWidget
+              className="flex-1"
               title="0% Loans & Repayment Plans"
               subtitle="No guarantor · Flexible repayment · Proof of repayment required"
               icon={<CreditCard className="h-5 w-5" />}
@@ -2514,23 +3016,50 @@ export function SaccoView({
                 </span>
               }
               actions={
-                <button
-                  type="button"
-                  onClick={() => setLoanModalOpen(true)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>Apply</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'needs-action', label: 'Needs Action' },
+                        { id: 'active', label: 'Active' },
+                        { id: 'repaid', label: 'Repaid' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setLoanStatusFilter(opt.id)}
+                        className={`rounded-md px-2 py-1 transition-colors whitespace-nowrap ${
+                          loanStatusFilter === opt.id
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLoanModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Apply</span>
+                  </button>
+                </div>
               }
             >
-              <div className="space-y-3.5 max-h-[540px] overflow-y-auto pr-1">
-                {loans.length === 0 ? (
+              <div className="space-y-3.5 max-h-[560px] overflow-y-auto pr-1">
+                {filteredLoans.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400 py-10 text-center">
-                    No loan applications yet. Members can borrow up to 3x their wallet savings at 0% interest with no guarantor or fixed repayment period.
+                    {loans.length === 0
+                      ? 'No loan applications yet. Members can borrow up to 3x their wallet savings at 0% interest with no guarantor or fixed repayment period.'
+                      : 'No loans match the selected status filter.'}
                   </p>
                 ) : (
-                  loans.map((l) => {
+                  filteredLoans.map((l) => {
                     const canApprove = canApproveLoan(l);
                     const isDadApplicant =
                       l.memberId === 'mem-1' ||
@@ -2625,14 +3154,13 @@ export function SaccoView({
                           </div>
                         </div>
 
-                        {/* Loan Repayment Plan Progress Bar */}
                         {(l.status === 'Disbursed' || l.status === 'Approved' || l.status === 'Repaid') && (
                           <div className="space-y-1.5 rounded-lg bg-white dark:bg-slate-900/80 p-3 border border-slate-100 dark:border-slate-800">
                             <div className="flex items-center justify-between text-[11px]">
                               <span className="font-semibold text-slate-700 dark:text-slate-300">
                                 Repayment Plan ({repaidPct}% cleared)
                               </span>
-                              <span className="font-mono text-slate-600 dark:text-slate-300">
+                              <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums">
                                 Paid: <strong>{formatMoney(repaid, currency)}</strong> · Bal: <strong>{formatMoney(remaining, currency)}</strong>
                               </span>
                             </div>
@@ -2643,7 +3171,6 @@ export function SaccoView({
                               label={`Repayment progress for ${l.purpose}`}
                             />
 
-                            {/* Attached Proof of Repayment Installments */}
                             {l.repayments && l.repayments.length > 0 && (
                               <div className="pt-2 space-y-1.5 border-t border-slate-100 dark:border-slate-800 mt-2">
                                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -2655,7 +3182,7 @@ export function SaccoView({
                                     className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 dark:bg-slate-800/60 rounded-lg px-2.5 py-1.5"
                                   >
                                     <div className="min-w-0 truncate">
-                                      <strong className="text-emerald-700 dark:text-emerald-400">
+                                      <strong className="text-emerald-700 dark:text-emerald-400 tabular-nums">
                                         +{formatMoney(rep.amountPaid, currency)}
                                       </strong>{' '}
                                       <span className="text-slate-500 dark:text-slate-400">
@@ -2689,8 +3216,8 @@ export function SaccoView({
         )}
 
         {/* WIDGET 6: QUICK LOAN REPAYMENT ESTIMATOR CALCULATOR */}
-        {(subTab === 'all' || subTab === 'loans') && (
-          <div className={subTab === 'all' ? 'xl:col-span-5' : 'xl:col-span-5'}>
+        {subTab === 'loans' && (
+          <div className="xl:col-span-5 flex flex-col">
             <SaccoWidget
               title="Quick Loan Repayment Estimator"
               subtitle="0% interest-free · Plan weekly or monthly repayments at your own pace"
@@ -3002,8 +3529,8 @@ export function SaccoView({
         )}
 
         {/* PROFESSIONAL ANALYTICS: CASHFLOW, EQUITY & DIVIDEND ESTIMATOR */}
-        {(subTab === 'all' || subTab === 'analytics' || subTab === 'wallets') && (
-          <div className={subTab === 'all' ? 'xl:col-span-7' : 'xl:col-span-6'}>
+        {subTab === 'analytics' && (
+          <div className="xl:col-span-7 flex flex-col">
             <SaccoCashflowEquityWidget
               wallets={memberWallets}
               deposits={deposits}
@@ -3016,8 +3543,8 @@ export function SaccoView({
           </div>
         )}
 
-        {(subTab === 'all' || subTab === 'analytics' || subTab === 'wallets') && (
-          <div className={subTab === 'all' ? 'xl:col-span-5' : 'xl:col-span-6'}>
+        {subTab === 'analytics' && (
+          <div className="xl:col-span-5 flex flex-col">
             <SaccoDividendEstimatorWidget
               wallets={memberWallets}
               totalPoolSavings={totalPoolSavings}
@@ -3026,7 +3553,7 @@ export function SaccoView({
           </div>
         )}
 
-        {(subTab === 'all' || subTab === 'analytics' || subTab === 'weekly-savings') && (
+        {subTab === 'wallets' && (
           <div className="xl:col-span-12">
             <SaccoComplianceMatrixWidget
               members={members}
@@ -3035,10 +3562,7 @@ export function SaccoView({
               currentIsoYear={currentWeekInfo.isoYear}
               activeMemberId={activeMember?.id}
               canManageReminders={canInspectOtherReports}
-              onQuickLogWeek={(wk) => {
-                setDepositWeek(wk);
-                setDepositModalOpen(true);
-              }}
+              onQuickLogWeek={(wk) => openDepositModalForMember(activeMember?.id, undefined, wk)}
               onNudgeMember={
                 onSendWeeklyReminders
                   ? (member) => {
@@ -3053,8 +3577,8 @@ export function SaccoView({
         )}
 
         {/* WIDGET 7: HOUSEHOLD SAVINGS GOALS */}
-        {(subTab === 'all' || subTab === 'goals') && (
-          <div className={subTab === 'all' ? 'xl:col-span-7' : 'xl:col-span-12'}>
+        {subTab === 'analytics' && (
+          <div className="xl:col-span-12">
             <SaccoWidget
               title="Household Savings Goals"
               subtitle="Collective targets for family projects & safety reserves"
@@ -3071,7 +3595,7 @@ export function SaccoView({
                 </button>
               }
             >
-              <div className={`grid grid-cols-1 gap-3.5 ${subTab === 'goals' ? 'sm:grid-cols-2 lg:grid-cols-3' : 'sm:grid-cols-2'}`}>
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                 {goals.map((g) => {
                   const pct = g.targetAmount > 0 ? Math.min(100, Math.round((g.currentAmount / g.targetAmount) * 100)) : 0;
                   const isAchieved = g.targetAmount > 0 && g.currentAmount >= g.targetAmount;
@@ -3150,8 +3674,8 @@ export function SaccoView({
           </div>
         )}
 
-        {/* WIDGET 8: WALLET ACTIVITY & AUDIT LEDGER */}
-        {(subTab === 'all' || subTab === 'wallets' || subTab === 'history') && inspectedWallet && (
+        {/* WIDGET 8: WALLET ACTIVITY & AUDIT LEDGER (Searchable & Filterable) */}
+        {subTab === 'charter' && inspectedWallet && (
           <div className="xl:col-span-12">
             <SaccoWidget
               title={`Wallet Activity & Audit Log — ${inspectedWallet.memberName}`}
@@ -3160,6 +3684,30 @@ export function SaccoView({
               iconClassName="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
               actions={
                 <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-2 h-3 w-3 text-slate-400" />
+                    <input
+                      type="text"
+                      value={ledgerSearch}
+                      onChange={(e) => setLedgerSearch(e.target.value)}
+                      placeholder="Filter ref or notes..."
+                      aria-label="Filter wallet transactions"
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 py-1 pl-7 pr-2 text-[11px] text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none w-36"
+                    />
+                  </div>
+                  <select
+                    value={ledgerTypeFilter}
+                    onChange={(e) =>
+                      setLedgerTypeFilter(e.target.value as 'All' | SaccoWalletTransaction['type'])
+                    }
+                    aria-label="Filter transaction type"
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    <option value="All">All Types</option>
+                    <option value="Weekly Deposit">Weekly Deposit</option>
+                    <option value="Loan Disbursement">Loan Disbursement</option>
+                    <option value="Loan Repayment">Loan Repayment</option>
+                  </select>
                   <select
                     value={activeInspectedWalletId}
                     onChange={(e) => setSelectedWalletMemberId(e.target.value)}
@@ -3176,7 +3724,7 @@ export function SaccoView({
                     <button
                       type="button"
                       onClick={() => openMemberWeeklyReport(inspectedWallet.memberId)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                      className="inline-flex items-center gap-1 rounded-lg bg-teal-700 hover:bg-teal-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors whitespace-nowrap"
                     >
                       <Download className="h-3 w-3" />
                       <span>Weekly Report</span>
@@ -3185,18 +3733,18 @@ export function SaccoView({
                 </div>
               }
             >
-              <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-                {inspectedWalletTransactions.length === 0 ? (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto pr-1">
+                {filteredWalletTransactions.length === 0 ? (
                   <p className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                    No wallet transactions recorded yet for {inspectedWallet.memberName}.
+                    No matching wallet transactions found for {inspectedWallet.memberName}.
                   </p>
                 ) : (
-                  inspectedWalletTransactions.map((tx) => {
+                  filteredWalletTransactions.map((tx) => {
                     const isCredit = tx.type === 'Weekly Deposit' || tx.type === 'Loan Repayment';
                     return (
                       <div
                         key={tx.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3"
+                        className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div
@@ -3245,7 +3793,7 @@ export function SaccoView({
                             </button>
                           )}
                           <span
-                            className={`font-display text-xs sm:text-sm font-bold ${
+                            className={`font-display text-xs sm:text-sm font-bold tabular-nums ${
                               isCredit
                                 ? 'text-emerald-700 dark:text-emerald-400'
                                 : 'text-indigo-700 dark:text-indigo-400'
@@ -3265,14 +3813,13 @@ export function SaccoView({
         )}
 
         {/* WIDGET 8: SACCO CONSTITUTION & 8 CORE ARTICLES */}
-        {(subTab === 'all' || subTab === 'articles') && (
+        {subTab === 'charter' && (
           <div className="xl:col-span-12">
             <SaccoWidget
               title="Basaliza Family Sacco Constitution & Articles"
               subtitle="Official governance by-laws, weekly deposit rules, zero-interest terms & wallet reporting"
               icon={<BookOpen className="h-5 w-5" />}
               iconClassName="bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400"
-              defaultCollapsed={subTab === 'all'}
               badge={
                 <span className="rounded-md bg-amber-100 dark:bg-amber-950 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
                   8 Core Articles
@@ -3361,10 +3908,10 @@ export function SaccoView({
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
-                  💰 Record Weekly Sacco Deposit
+                  Record Weekly Sacco Deposit
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Select your weekly tier (UGX 5,000–50,000) and attach Proof of Payment (POP)
+                  Select weekly tier (UGX 5,000–50,000) and attach Proof of Payment (POP)
                 </p>
               </div>
               <button
@@ -3377,6 +3924,25 @@ export function SaccoView({
             </div>
 
             <form onSubmit={handleDepositSubmit} className="space-y-4 text-xs">
+              {canInspectOtherReports && members.length > 0 && (
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Credit Member Wallet
+                  </label>
+                  <select
+                    value={depositTargetMemberId}
+                    onChange={(e) => setDepositTargetMemberId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-amber-700 focus:outline-none"
+                  >
+                    {members.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.role}) — {walletByMemberId[m.id]?.walletNumber ?? 'Active Wallet'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Week Number Picker */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -3575,7 +4141,7 @@ export function SaccoView({
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
-                  💳 Apply for 0% Interest-Free Loan
+                  Apply for 0% Interest-Free Loan
                 </h3>
                 <p className="text-[11px] text-teal-700 dark:text-teal-400 font-semibold">
                   Zero Interest · No Guarantor Needed · No Fixed Repayment Period
@@ -3664,7 +4230,7 @@ export function SaccoView({
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
-                  💳 Record 0% Loan Repayment
+                  Record 0% Loan Repayment
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   Input amount paid and attach Proof of Repayment
@@ -3855,7 +4421,7 @@ export function SaccoView({
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
-                  📊 Individual Weekly Payments Report
+                  Individual Weekly Payments Report
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Generate, filter, print, or export individual weekly contribution statements
@@ -4140,7 +4706,7 @@ export function SaccoView({
           <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
-                📄 Official Sacco Member Passbook
+                Official Sacco Member Passbook
               </h3>
               <button
                 type="button"
@@ -4209,7 +4775,7 @@ export function SaccoView({
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
-                🎯 Create Savings Goal
+                Create Savings Goal
               </h3>
               <button
                 type="button"
@@ -4302,7 +4868,7 @@ export function SaccoView({
           <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
-                🎯 Allocate Savings to Goal
+                Allocate Savings to Goal
               </h3>
               <button
                 type="button"

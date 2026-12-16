@@ -27,6 +27,7 @@ import {
 import { isSystemAdminMember } from './auth';
 import { createSeedDeviceSyncs } from './deviceSync';
 import { createDefaultNotificationPrefs } from './notifications';
+import { ensureHouseholdSaccoWallets } from './saccoWallets';
 
 export const PRIMARY_HOUSEHOLD_ID = 'hh-primary';
 export const DEFAULT_HOUSEHOLD_NAME = 'Basaliza Hub';
@@ -582,6 +583,37 @@ export function normalizeHubState(
     const emailInvitationRuleEnabled = parsed.preferences?.emailInvitationRuleEnabled ?? false;
     const rawMessages = Array.isArray(parsed.messages) ? parsed.messages : defaults.messages;
 
+    const saccoDeposits = Array.isArray(parsed.saccoDeposits)
+      ? parsed.saccoDeposits
+      : defaults.saccoDeposits ?? [];
+    const saccoGoals = Array.isArray(parsed.saccoGoals)
+      ? parsed.saccoGoals
+      : defaults.saccoGoals ?? [];
+    const saccoLoans: SaccoLoanEntry[] = Array.isArray(parsed.saccoLoans)
+      ? parsed.saccoLoans.map((l) => ({
+          ...l,
+          interestRate: 0,
+          amountRepaid:
+            typeof l.amountRepaid === 'number'
+              ? l.amountRepaid
+              : l.status === 'Repaid'
+              ? l.amountRequested
+              : 0,
+          repayments: Array.isArray(l.repayments) ? l.repayments : [],
+          requiredApproverRole:
+            l.requiredApproverRole ??
+            (l.memberId === 'mem-1' || l.memberName === 'Head of Household'
+              ? 'Sacco Treasurer (Mum)'
+              : 'Sacco Chairman (Dad)'),
+        }))
+      : defaults.saccoLoans ?? [];
+    const saccoWallets = ensureHouseholdSaccoWallets(
+      familyMembers,
+      Array.isArray(parsed.saccoWallets) ? parsed.saccoWallets : defaults.saccoWallets ?? [],
+      saccoDeposits,
+      saccoLoans
+    );
+
     const migrated: HubState = {
       familyMembers,
       announcements: Array.isArray(parsed.announcements)
@@ -661,25 +693,10 @@ export function normalizeHubState(
       meetings: Array.isArray(parsed.meetings)
         ? parsed.meetings
         : defaults.meetings ?? [],
-      saccoDeposits: Array.isArray(parsed.saccoDeposits)
-        ? parsed.saccoDeposits
-        : defaults.saccoDeposits ?? [],
-      saccoGoals: Array.isArray(parsed.saccoGoals)
-        ? parsed.saccoGoals
-        : defaults.saccoGoals ?? [],
-      saccoLoans: Array.isArray(parsed.saccoLoans)
-        ? parsed.saccoLoans.map((l) => ({
-            ...l,
-            interestRate: 0,
-            amountRepaid: typeof l.amountRepaid === 'number' ? l.amountRepaid : l.status === 'Repaid' ? l.amountRequested : 0,
-            repayments: Array.isArray(l.repayments) ? l.repayments : [],
-            requiredApproverRole:
-              l.requiredApproverRole ??
-              (l.memberId === 'mem-1' || l.memberName === 'Head of Household'
-                ? 'Sacco Treasurer (Mum)'
-                : 'Sacco Chairman (Dad)'),
-          }))
-        : defaults.saccoLoans ?? [],
+      saccoDeposits,
+      saccoGoals,
+      saccoLoans,
+      saccoWallets,
       preferences: {
         householdId: resolvedHouseholdId,
         currency: parsed.preferences?.currency ?? 'UGX',
