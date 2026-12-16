@@ -22,6 +22,7 @@ import {
   CATHOLIC_SAINTS_BY_MONTH_DAY,
   DAILY_EVENING_PRAYERS,
   DAILY_MORNING_PRAYERS,
+  SERENITY_PRAYER,
   WEEKDAY_NAMES,
   WEEKLY_SAINT_PRAYERS,
   getSaintPrayerForDayOfWeek,
@@ -126,6 +127,7 @@ export function DailyReadingsView({
   const [textScale, setTextScale] = useState<TextScale>('standard');
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedSerenity, setCopiedSerenity] = useState(false);
   const wasOnlineRef = useRef<boolean>(isOnline);
 
   const [prayerMode, setPrayerMode] = useState<'morning' | 'evening'>(() =>
@@ -931,6 +933,80 @@ export function DailyReadingsView({
                 >
                   <span>Include Family Prayer Requests ({activeRequestCount}) →</span>
                 </button>
+              </div>
+            </div>
+          </section>
+
+          {/* 1C. The Serenity Prayer */}
+          <section
+            aria-label="The Serenity Prayer"
+            className="rounded-xl border border-teal-200 bg-white overflow-hidden dark:border-teal-900/50 dark:bg-slate-900"
+          >
+            <div className="flex flex-col gap-3 border-b border-teal-100 bg-teal-50/60 px-6 py-4 sm:flex-row sm:items-center sm:justify-between dark:border-teal-900/40 dark:bg-teal-950/25">
+              <div>
+                <p className="text-xs font-semibold text-teal-900 dark:text-teal-300">
+                  {SERENITY_PRAYER.tradition} · {SERENITY_PRAYER.occasion}
+                </p>
+                <h2 className="font-display mt-0.5 text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {SERENITY_PRAYER.title}
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      `${SERENITY_PRAYER.title}\n\n${SERENITY_PRAYER.paragraphs.join('\n\n')}`
+                    );
+                    setCopiedSerenity(true);
+                    window.setTimeout(() => setCopiedSerenity(false), 2400);
+                  } catch {
+                    // Clipboard blocked
+                  }
+                }}
+                className="self-start sm:self-auto inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-white px-3 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-50 dark:border-teal-800 dark:bg-slate-800 dark:text-teal-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+              >
+                {copiedSerenity ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                    <span>Copied Prayer</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Copy Prayer</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {SERENITY_PRAYER.scriptureVerse && (
+                <blockquote className="border-b border-slate-100 pb-4 text-sm italic text-slate-700 dark:border-slate-800 dark:text-slate-300">
+                  &ldquo;{SERENITY_PRAYER.scriptureVerse}&rdquo;
+                </blockquote>
+              )}
+
+              <div className={`max-w-[74ch] space-y-3 text-slate-800 dark:text-slate-200 ${bodyTextClass}`}>
+                {SERENITY_PRAYER.paragraphs.map((para, idx) => (
+                  <p
+                    key={idx}
+                    className={
+                      idx === 0
+                        ? 'font-medium text-slate-900 dark:text-white'
+                        : ''
+                    }
+                  >
+                    {para}
+                  </p>
+                ))}
+              </div>
+
+              <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  {SERENITY_PRAYER.reflection}
+                </p>
               </div>
             </div>
           </section>

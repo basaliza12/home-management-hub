@@ -1171,6 +1171,25 @@ export const WEEKLY_SAINT_PRAYERS: DailySpiritualPrayer[] = [
   },
 ];
 
+export const SERENITY_PRAYER: DailySpiritualPrayer = {
+  id: 'prayer-serenity',
+  title: 'The Serenity Prayer',
+  shortLabel: 'Serenity Prayer',
+  tradition: 'Christian Devotion · Reinhold Niebuhr',
+  occasion: 'Daily Peace, Courage & Wisdom',
+  excerpt:
+    'God, grant me the serenity to accept the things I cannot change, courage to change the things I can, and wisdom to know the difference.',
+  scriptureVerse:
+    'Do not be anxious about anything, but in every situation, by prayer and petition, with thanksgiving, present your requests to God. And the peace of God, which transcends all understanding, will guard your hearts and your minds in Christ Jesus. (Philippians 4:6-7)',
+  paragraphs: [
+    'God, grant me the serenity to accept the things I cannot change, courage to change the things I can, and wisdom to know the difference.',
+    'Living one day at a time, enjoying one moment at a time; accepting hardships as the pathway to peace; taking, as He did, this sinful world as it is, not as I would have it.',
+    'Trusting that He will make all things right if I surrender to His will; so that I may be reasonably happy in this life and supremely happy with Him forever and ever in the next. Amen.',
+  ],
+  reflection:
+    'Prayed by our household when seeking calm trust, patient endurance, and wise action in daily responsibilities and decisions.',
+};
+
 export const CORE_SPIRITUAL_PRAYERS: DailySpiritualPrayer[] = WEEKLY_SAINT_PRAYERS;
 
 export function getSaintPrayerForDayOfWeek(dayIndex: number): DailySpiritualPrayer {
