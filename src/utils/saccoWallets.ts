@@ -15,8 +15,7 @@ export function isSaccoWalletEligibleMember(
   member?: Pick<FamilyMember, 'id' | 'role' | 'email' | 'isAdmin'> | null
 ): boolean {
   if (!member || !member.id) return false;
-  if (member.role === 'Head of Household') return true;
-  return !isSystemAdminMember(member);
+  return true;
 }
 
 export function buildDeterministicWalletNumber(
